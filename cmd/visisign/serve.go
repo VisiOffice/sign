@@ -119,6 +119,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer, environ []strin
 		return err
 	}
 
+	if err := api.Webhooks().RegisterPruning(ctx, queue, cfg.Webhooks.Retention); err != nil {
+		return err
+	}
+
 	// Emailed sign-in links only make sense when mail really goes out: with the log transport
 	// they are turned off, and invites show their link to the admin instead.
 	authOpts := auth.Options{Logger: logger}

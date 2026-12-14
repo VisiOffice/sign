@@ -10,6 +10,7 @@ import (
 
 	"github.com/VisiOffice/sign/internal/audit"
 	"github.com/VisiOffice/sign/internal/certificate"
+	"github.com/VisiOffice/sign/internal/envelope"
 	"github.com/VisiOffice/sign/internal/pdfsign"
 	"github.com/VisiOffice/sign/internal/store"
 )
@@ -50,13 +51,18 @@ func stampFields(ctx context.Context, tx *store.Tx, id string) ([]pdfsign.Field,
 func certificateData(ctx context.Context, tx *store.Tx, id, signedSHA string, prepared time.Time) (certificate.Data, string, error) {
 	d := certificate.Data{EnvelopeID: id, SignedSHA256: signedSHA, CompletedAt: prepared}
 	var org string
+	var report []byte
 	// A programmatic sender's contact is the user who issued the key in this organization.
-	err := tx.QueryRowContext(ctx, `SELECT e.org_id,e.title,e.sent_at,v.sha256,
+	err := tx.QueryRowContext(ctx, `SELECT e.org_id,e.title,e.sent_at,v.sha256,v.repair_report,
 		COALESCE(u.display_name,''),COALESCE(u.email,'') FROM envelopes e
 		JOIN document_versions v ON v.id=e.document_version_id
 		JOIN envelope_senders es ON es.envelope_id=e.id
 		LEFT JOIN users u ON u.id=es.user_id WHERE e.id=?`, id).
-		Scan(&org, &d.DocumentTitle, &d.SentAt, &d.OriginalSHA256, &d.Sender.Name, &d.Sender.Email)
+		Scan(&org, &d.DocumentTitle, &d.SentAt, &d.OriginalSHA256, &report, &d.Sender.Name, &d.Sender.Email)
+	if err != nil {
+		return d, "", err
+	}
+	repair, err := envelope.UploadRepairNote(report, d.OriginalSHA256)
 	if err != nil {
 		return d, "", err
 	}
@@ -119,6 +125,14 @@ func certificateData(ctx context.Context, tx *store.Tx, id, signedSHA string, pr
 			return d, "", err
 		}
 		view := certificate.AuditEvent{Time: e.OccurredAt, Action: string(e.Action), Actor: string(e.Actor.Kind) + " " + e.Actor.ID, IP: e.IP, Details: string(raw)}
+		if e.Action == audit.ActionEnvelopeCreated {
+			if hash, ok := e.Metadata["repair_report_sha256"]; ok && hash != digest(report) {
+				return d, "", errors.New("PDF repair differs from the audit trail")
+			}
+			if repair != "" {
+				view.Details = repair + "\n" + view.Details
+			}
+		}
 		signerID, _ := e.Metadata["signer_id"].(string)
 		if signerID == "" && e.Actor.Kind == audit.ActorSigner {
 			signerID = e.Actor.ID

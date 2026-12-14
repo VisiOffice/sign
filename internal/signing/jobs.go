@@ -75,7 +75,7 @@ func (s *Service) envelopeJob(ctx context.Context, j jobs.Job) error {
 			return nil
 		}
 		for _, p := range current(e, ps) {
-			if p.issued != nil {
+			if p.urlDelivery || p.issued != nil {
 				continue
 			}
 			if _, _, err = s.issue(ctx, tx, e, p, invitation, evidence{}); err != nil {
@@ -162,7 +162,7 @@ func (s *Service) maintain(ctx context.Context, tx *store.Tx, e envelopeState, p
 		return nil
 	}
 	for _, p := range current(e, ps) {
-		if p.issued == nil || p.reminders >= e.maximum || now.Before(p.issued.AddDate(0, 0, e.interval)) {
+		if p.urlDelivery || p.issued == nil || p.reminders >= e.maximum || now.Before(p.issued.AddDate(0, 0, e.interval)) {
 			continue
 		}
 		if _, _, err := s.issue(ctx, tx, e, p, reminder, evidence{}); err != nil {

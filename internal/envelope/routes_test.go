@@ -19,6 +19,7 @@ import (
 	"github.com/VisiOffice/sign/internal/actor"
 	"github.com/VisiOffice/sign/internal/audit"
 	"github.com/VisiOffice/sign/internal/blob"
+	"github.com/VisiOffice/sign/internal/pdfrepair"
 	"github.com/VisiOffice/sign/internal/store"
 	"github.com/VisiOffice/sign/internal/store/storetest"
 	"github.com/go-pdf/fpdf"
@@ -300,6 +301,31 @@ func TestUploadRepairsDamagedPDF(t *testing.T) {
 		}
 		if doc.PageCount != 2 || doc.Sizes[1] != (pageSize{792, 612}) {
 			t.Fatalf("repaired pages %+v", doc.Sizes)
+		}
+		// Standalone uploads already have organisation evidence, before any envelope exists.
+		var detail []byte
+		if err := db.QueryRowContext(t.Context(), "SELECT detail FROM org_audit_events WHERE event_type='document.repaired' AND org_id=?", f.a.OrgID).Scan(&detail); err != nil {
+			t.Fatal(err)
+		}
+		var event struct {
+			Version string           `json:"document_version_id"`
+			Repair  pdfrepair.Report `json:"repair"`
+		}
+		if err := json.Unmarshal(detail, &event); err != nil || event.Version != doc.VersionID || event.Repair.OriginalSHA256 != digest(damaged) || event.Repair.RepairedSHA256 != doc.SHA || len(event.Repair.Actions) == 0 {
+			t.Fatal("missing upload-time repair evidence", err)
+		}
+		var n int
+		if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM org_audit_events").Scan(&n); err != nil || n != 1 {
+			t.Fatalf("expected one upload evidence row for two uploads: %d, %v", n, err)
+		}
+		e := envResponse(t, f.json("POST", "/api/envelopes", map[string]string{"document_id": doc.ID}, 201))
+		events, err := audit.NewSQLStore(db).List(t.Context(), strings.TrimPrefix(e.ID, "sr_"))
+		if err != nil || len(events) != 1 || audit.Verify(events) != nil {
+			t.Fatal("invalid draft evidence", err)
+		}
+		note, _ := events[0].Metadata["upload_repair"].(string)
+		if !strings.Contains(note, digest(damaged)) || !strings.Contains(note, doc.SHA) || !strings.Contains(note, event.Repair.Actions[0]) {
+			t.Fatal("draft missing upload repair evidence")
 		}
 		var report string
 		if err := db.QueryRowContext(t.Context(), "SELECT repair_report FROM document_versions WHERE id=?", doc.VersionID).Scan(&report); err != nil || !strings.Contains(report, `"repaired":true`) {

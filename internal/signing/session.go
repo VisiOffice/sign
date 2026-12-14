@@ -139,16 +139,16 @@ func (a session) view(ctx context.Context, tx *store.Tx) (view, error) {
 		return v, nil
 	}
 	v.Pages = a.e.pages
-	rows, err := tx.QueryContext(ctx, `SELECT f.id,f.signer_id,f.role,f.type,f.page,f.x,f.y,f.width,f.height,f.required,f.label,f.validation_pattern,f.value,f.signature_data_url,f.filled_at
+	rows, err := tx.QueryContext(ctx, `SELECT f.id,f.signer_id,f.role,f.type,f.page,f.x,f.y,f.width,f.height,f.required,f.label,f.validation_pattern,CASE WHEN f.signer_id=? THEN f.default_value ELSE '' END,f.value,f.signature_data_url,f.filled_at
 	FROM fields f JOIN signers p ON p.id=f.signer_id WHERE f.envelope_id=? AND
-	(f.signer_id=? OR (p.status='signed' AND (f.value IS NOT NULL OR f.signature_data_url IS NOT NULL))) ORDER BY f.page,f.y,f.x,f.id`, a.e.id, a.p.id)
+	(f.signer_id=? OR (p.status='signed' AND (f.value IS NOT NULL OR f.signature_data_url IS NOT NULL))) ORDER BY f.page,f.y,f.x,f.id`, a.p.id, a.e.id, a.p.id)
 	if err != nil {
 		return v, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var f envelope.Field
-		if err = rows.Scan(&f.ID, &f.SignerID, &f.Role, &f.Type, &f.Page, &f.X, &f.Y, &f.Width, &f.Height, &f.Required, &f.Label, &f.Pattern, &f.Value, &f.SignatureDataURL, &f.FilledAt); err != nil {
+		if err = rows.Scan(&f.ID, &f.SignerID, &f.Role, &f.Type, &f.Page, &f.X, &f.Y, &f.Width, &f.Height, &f.Required, &f.Label, &f.Pattern, &f.DefaultValue, &f.Value, &f.SignatureDataURL, &f.FilledAt); err != nil {
 			return v, err
 		}
 		own := f.SignerID == a.p.id

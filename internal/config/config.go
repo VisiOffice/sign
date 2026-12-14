@@ -61,15 +61,16 @@ type Config struct {
 	// LogLevel is debug, info, warn or error.
 	LogLevel string `toml:"log_level"`
 
-	Server  Server  `toml:"server"`
-	Storage Storage `toml:"storage"`
-	Drive   Drive   `toml:"drive"`
-	Auth    Auth    `toml:"auth"`
-	Mail    Mail    `toml:"mail"`
-	Session Session `toml:"session"`
-	Seal    Seal    `toml:"seal"`
-	LTV     LTV     `toml:"ltv"`
-	Jobs    Jobs    `toml:"jobs"`
+	Server   Server   `toml:"server"`
+	Storage  Storage  `toml:"storage"`
+	Drive    Drive    `toml:"drive"`
+	Auth     Auth     `toml:"auth"`
+	Mail     Mail     `toml:"mail"`
+	Session  Session  `toml:"session"`
+	Seal     Seal     `toml:"seal"`
+	LTV      LTV      `toml:"ltv"`
+	Jobs     Jobs     `toml:"jobs"`
+	Webhooks Webhooks `toml:"webhooks"`
 }
 
 // Server configures the HTTP server.
@@ -181,6 +182,11 @@ type LTV struct {
 	ImprintHash   string        `toml:"imprint_hash"`
 }
 
+// Webhooks configures how long to keep completed delivery history.
+type Webhooks struct {
+	Retention time.Duration `toml:"retention"`
+}
+
 // Jobs configures the background job queue.
 type Jobs struct {
 	// Workers is the number of concurrent workers on Postgres. SQLite always uses one.
@@ -201,13 +207,14 @@ func Default() Config {
 			LockMode:      "governance",
 			LockRetention: 10 * 365 * 24 * time.Hour,
 		},
-		Drive:   Drive{Folder: "VisiSign"},
-		Auth:    Auth{Builtin: true, OIDC: OIDC{NewUsers: "invite"}},
-		Mail:    Mail{SMTPPort: 587},
-		Session: Session{Idle: 7 * 24 * time.Hour, Absolute: 30 * 24 * time.Hour},
-		LTV:     LTV{RenewalWindow: 365 * 24 * time.Hour, ImprintHash: "sha256"},
-		Seal:    Seal{Level: "B-T"},
-		Jobs:    Jobs{Workers: 4},
+		Drive:    Drive{Folder: "VisiSign"},
+		Auth:     Auth{Builtin: true, OIDC: OIDC{NewUsers: "invite"}},
+		Mail:     Mail{SMTPPort: 587},
+		Session:  Session{Idle: 7 * 24 * time.Hour, Absolute: 30 * 24 * time.Hour},
+		LTV:      LTV{RenewalWindow: 365 * 24 * time.Hour, ImprintHash: "sha256"},
+		Seal:     Seal{Level: "B-T"},
+		Jobs:     Jobs{Workers: 4},
+		Webhooks: Webhooks{Retention: 30 * 24 * time.Hour},
 	}
 }
 
@@ -482,6 +489,9 @@ func (c *Config) Validate() error {
 		bad("ltv.imprint_hash must be sha256, sha384 or sha512")
 	}
 
+	if c.Webhooks.Retention <= 0 {
+		bad("webhooks.retention must be positive")
+	}
 	if c.Jobs.Workers < 1 {
 		bad("jobs.workers must be at least 1")
 	}

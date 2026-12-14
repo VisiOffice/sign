@@ -154,9 +154,11 @@ function SigningPage() {
     setValues((prev) => {
       const next = { ...prev }
       for (const f of session.fields) {
-        if (!next[f.id] && (f.value || f.signature_data_url)) {
+        const canPrefill = f.type !== 'signature' && f.type !== 'initials'
+        const value = f.value ?? (canPrefill ? f.default_value : '') ?? ''
+        if (!next[f.id] && (value || f.signature_data_url)) {
           next[f.id] = {
-            value: f.value ?? '',
+            value,
             signatureDataUrl: f.signature_data_url ?? null,
           }
         }

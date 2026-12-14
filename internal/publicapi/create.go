@@ -334,7 +334,13 @@ func (s *Service) send(w http.ResponseWriter, r *http.Request, a actor.Actor, in
 		return err
 	}
 	id := strings.TrimPrefix(e.ID, "sr_")
-	e, err = s.sendDraft(ctx, a, id, in, metadata)
+	var byURL []string
+	for i, p := range in.Signers {
+		if url, _ := p.byURL(); url {
+			byURL = append(byURL, strings.TrimPrefix(signer(e, i), "sig_"))
+		}
+	}
+	e, err = s.sendDraft(ctx, a, id, in, metadata, byURL)
 	if err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
@@ -345,14 +351,6 @@ func (s *Service) send(w http.ResponseWriter, r *http.Request, a actor.Actor, in
 	}
 	// From here the request is sent: report it even if a link cannot be issued now; the caller
 	// can ask for it with GET .../signers/{id}/signing_url.
-	var byURL []string
-	for i, p := range in.Signers {
-		if url, _ := p.byURL(); url {
-			if sid := signer(e, i); sid != "" {
-				byURL = append(byURL, strings.TrimPrefix(sid, "sig_"))
-			}
-		}
-	}
 	links, err := s.issue(ctx, a, id, byURL)
 	if err != nil {
 		s.log.ErrorContext(ctx, "issuing v1 signing links after send", "envelope_id", id, "err", err)
@@ -373,7 +371,7 @@ func (s *Service) send(w http.ResponseWriter, r *http.Request, a actor.Actor, in
 	return nil
 }
 
-func (s *Service) sendDraft(ctx context.Context, a actor.Actor, id string, in input, metadata json.RawMessage) (envelope.Envelope, error) {
+func (s *Service) sendDraft(ctx context.Context, a actor.Actor, id string, in input, metadata json.RawMessage, byURL []string) (envelope.Envelope, error) {
 	if in.Template != "" && in.Expires != nil {
 		if _, err := s.envelopes.Update(ctx, a, id, envelope.Patch{ExpiresAt: in.Expires}); err != nil {
 			return envelope.Envelope{}, err
@@ -387,7 +385,7 @@ func (s *Service) sendDraft(ctx context.Context, a actor.Actor, id string, in in
 			return envelope.Envelope{}, err
 		}
 	}
-	return s.envelopes.Send(ctx, a, id, envelope.SendOptions{AddCC: copies(in.CC), NotifyCC: in.NotifyCC})
+	return s.envelopes.Send(ctx, a, id, envelope.SendOptions{AddCC: copies(in.CC), NotifyCC: in.NotifyCC, URLSigners: byURL})
 }
 
 func (s *Service) sendTemplate(w http.ResponseWriter, r *http.Request, a actor.Actor) error {

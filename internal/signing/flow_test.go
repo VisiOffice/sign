@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/VisiOffice/sign/internal/actor"
 	"github.com/VisiOffice/sign/internal/audit"
 	"github.com/VisiOffice/sign/internal/blob"
+	"github.com/VisiOffice/sign/internal/envelope"
 	"github.com/VisiOffice/sign/internal/jobs"
 	"github.com/VisiOffice/sign/internal/mail"
 	"github.com/VisiOffice/sign/internal/store"
@@ -296,5 +298,94 @@ func TestSequentialSigning(t *testing.T) {
 			}
 		}
 		f.open("invalid", false)
+	})
+}
+
+func TestSequentialURLInvitations(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		f := setup(t, db)
+		sender := actor.Actor{OrgID: f.org, UserID: "sender", Via: actor.ViaSession}
+		_, err := f.s.envelopes.Send(t.Context(), sender, "env", envelope.SendOptions{URLSigners: []string{"one", "two"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sid := range []string{"one", "two"} {
+			// The queue can run before the create response or signing_url call.
+			f.job("envelope.notify_signers", "")
+			f.count(0, "SELECT COUNT(*) FROM mail_outbox WHERE kind=?", mail.KindSigningRequest)
+			f.open(f.copy(sid), true)
+			f.accept()
+			f.complete(sid, 200)
+			f.job("signing.signed", sid)
+		}
+		f.count(0, "SELECT COUNT(*) FROM mail_outbox WHERE kind=?", mail.KindSigningRequest)
+		f.count(2, "SELECT COUNT(*) FROM mail_outbox WHERE kind=?", mail.KindSignerCompleted)
+		f.count(1, "SELECT COUNT(*) FROM jobs WHERE kind='envelope.finalize'")
+		events, err := audit.NewSQLStore(db).List(t.Context(), "env")
+		if err != nil || audit.Verify(events) != nil {
+			t.Fatal("invalid sequential signing trail", err)
+		}
+		var signed []string
+		for _, e := range events {
+			if e.Action == audit.ActionSignerSigned {
+				signed = append(signed, e.Actor.ID)
+			}
+		}
+		if !slices.Equal(signed, []string{"one", "two"}) {
+			t.Fatalf("signed events in order = %v", signed)
+		}
+	})
+}
+
+func TestSignerFieldDefaults(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		f := setup(t, db)
+		f.exec(`INSERT INTO fields(id,envelope_id,signer_id,type,page,x,y,width,height,required,default_value)
+			VALUES('city','env','one','text',1,.1,.3,.3,.1,TRUE,'Paris'),
+			      ('check','env','one','checkbox',1,.1,.4,.3,.1,FALSE,'true'),
+			      ('note','env','one','text',1,.1,.5,.3,.1,FALSE,'Optional'),
+			      ('other','env','two','text',1,.1,.6,.3,.1,FALSE,'Private')`)
+		f.send("{}")
+		f.open(f.copy("one"), true)
+		v := readView(t, f.call("GET", "/api/sign/session", "", 200))
+		defaults := map[string]string{"field-one": "", "city": "Paris", "check": "true", "note": "Optional"}
+		if len(v.Fields) != len(defaults) || len(v.Readonly) != 0 {
+			t.Fatal("unexpected signer's fields")
+		}
+		for _, field := range v.Fields {
+			if want, ok := defaults[field.ID]; !ok || field.DefaultValue != want || field.Value != nil {
+				t.Fatalf("field %s default %q, signed value %v", field.ID, field.DefaultValue, field.Value)
+			}
+		}
+		f.accept()
+		f.post("/api/sign/complete", `{"fields":[{"id":"field-one","value":"Signed"},{"id":"city","value":"Lyon"},{"id":"check","value":"true"},{"id":"note","value":""}]}`, 200)
+		f.open(f.copy("two"), true)
+		v = readView(t, f.call("GET", "/api/sign/session", "", 200))
+		recorded := map[string]string{"field-one": "Signed", "city": "Lyon", "check": "true", "note": ""}
+		if len(v.Readonly) != len(recorded) {
+			t.Fatal("missing readonly fields")
+		}
+		for _, field := range v.Readonly {
+			if want, ok := recorded[field.ID]; !ok || field.DefaultValue != "" || field.Value == nil || *field.Value != want {
+				t.Fatalf("unexpected readonly field %s", field.ID)
+			}
+		}
+	})
+}
+
+// Automatic reminders are invitations by email, so a URL signer never gets one.
+func TestURLSignerGetsNoAutomaticReminders(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		f := setup(t, db)
+		f.exec("UPDATE envelopes SET reminder_interval_days=1,reminder_max=3 WHERE id='env'")
+		sender := actor.Actor{OrgID: f.org, UserID: "sender", Via: actor.ViaSession}
+		if _, err := f.s.envelopes.Send(t.Context(), sender, "env", envelope.SendOptions{URLSigners: []string{"one"}}); err != nil {
+			t.Fatal(err)
+		}
+		f.job("envelope.notify_signers", "")
+		f.copy("one")
+		f.now = f.now.Add(3 * 24 * time.Hour)
+		f.job("signing.maintain", "")
+		f.count(0, "SELECT COUNT(*) FROM mail_outbox WHERE kind IN (?,?)", mail.KindReminder, mail.KindSigningRequest)
 	})
 }

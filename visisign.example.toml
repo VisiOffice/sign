@@ -70,3 +70,7 @@ absolute = "24h"
 [jobs]
 # Concurrent job workers on Postgres. SQLite always uses one.
 workers = 4
+
+[webhooks]
+# Daily cleanup keeps finished deliveries for 30 days after the event and its last attempt.
+# retention = "720h"

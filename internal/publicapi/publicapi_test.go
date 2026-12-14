@@ -471,6 +471,10 @@ func TestSequentialSigningURL(t *testing.T) {
 		if first.SigningURL == "" || second.SigningURL != "" {
 			t.Fatalf("at send only the first signer gets a link: %+v %+v", first, second)
 		}
+		var urlSigners int
+		if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM signers WHERE envelope_id=? AND url_delivery", strings.TrimPrefix(r.ID, "sr_")).Scan(&urlSigners); err != nil || urlSigners != 2 {
+			t.Fatalf("persisted URL delivery signers %d, want 2: %v", urlSigners, err)
+		}
 		// Before their turn, the second signer's link is refused with 409.
 		path := "/v1/signature_requests/" + r.ID + "/signers/"
 		v1Error(t, f.v1("acme", "GET", path+second.ID+"/signing_url", nil, 409, nil), "conflict")
@@ -495,6 +499,24 @@ func TestSequentialSigningURL(t *testing.T) {
 		if link.EmbedURL != f.base+"/embed/sign/"+newToken {
 			t.Fatalf("embed_url %s", link.EmbedURL)
 		}
+		// After the first signature commits, the integration can fetch the next signer's URL.
+		eid, sid := strings.TrimPrefix(r.ID, "sr_"), strings.TrimPrefix(first.ID, "sig_")
+		fields, err := f.envelopes.FieldsForSigner(t.Context(), eid, sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var submissions []envelope.Submission
+		for _, field := range fields {
+			submissions = append(submissions, envelope.Submission{ID: field.ID, Value: "Accepted"})
+		}
+		if err := f.envelopes.MarkSigned(t.Context(), eid, sid, "I agree.", submissions...); err != nil {
+			t.Fatal(err)
+		}
+		f.v1("acme", "GET", path+second.ID+"/signing_url", nil, 200, &link)
+		secondToken := strings.TrimPrefix(link.SigningURL, f.base+"/sign/")
+		if !f.live(secondToken) {
+			t.Fatal("second signer's URL did not open their session")
+		}
 		// Once cancelled, no link is issued.
 		var cancelled created
 		f.v1("acme", "POST", "/v1/signature_requests/"+r.ID+"/cancel", nil, 200, &cancelled)
@@ -503,7 +525,7 @@ func TestSequentialSigningURL(t *testing.T) {
 		}
 		v1Error(t, f.v1("acme", "GET", path+first.ID+"/signing_url", nil, 409, nil), "conflict")
 		v1Error(t, f.v1("acme", "POST", "/v1/signature_requests/"+r.ID+"/cancel", nil, 422, nil), "validation_error")
-		if f.live(newToken) {
+		if f.live(secondToken) {
 			t.Fatal("a cancelled request's link still works")
 		}
 	})
@@ -758,6 +780,10 @@ func TestTemplates(t *testing.T) {
 		r := out.Request
 		if len(r.CC) != 1 || r.CC[0] != "observer@example.test" || r.Title != "Lease for Unit 4" || r.Order != "one_at_a_time" || string(r.Metadata) != `{"unit":"4"}` || len(r.Signers) != 2 {
 			t.Fatalf("from template %+v", r)
+		}
+		var urlRecipient string
+		if err := db.QueryRowContext(t.Context(), "SELECT email FROM signers WHERE envelope_id=? AND url_delivery", strings.TrimPrefix(r.ID, "sr_")).Scan(&urlRecipient); err != nil || urlRecipient != "tina@example.test" {
+			t.Fatalf("template URL recipient %q: %v", urlRecipient, err)
 		}
 		var unit string
 		if err := db.QueryRowContext(t.Context(), "SELECT default_value FROM fields WHERE envelope_id=? AND mapping_key=?", strings.TrimPrefix(r.ID, "sr_"), "unit").Scan(&unit); err != nil || unit != "4B" {

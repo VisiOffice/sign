@@ -69,8 +69,12 @@ and by every envelope created from it.
 
 ## Evidence
 
-- **Stamping** is an incremental PDF update: the uploaded bytes are kept exactly; field values are
-  appended as one revision. Placement follows the page as displayed (CropBox, /Rotate).
+- **Stamping** preserves the exact bytes of the pinned PDF version and appends field values
+  as one incremental revision. Placement follows the page as displayed (CropBox, /Rotate).
+- If a PDF needs repair, the upload transaction records both SHA-256 digests and the repair
+  actions in a `document.repaired` organisation event. Each envelope that pins the version
+  includes a repair note in its first hash-chained event. Its completion certificate shows the
+  upload and repaired digests and a short description of the actions.
 - **Completion certificate:** every signer, consent, hash and the full audit trail, over as many
   pages as needed.
 - **Audit trail:** append-only and hash-chained; the chain's final hash is printed on the

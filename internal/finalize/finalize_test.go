@@ -68,6 +68,11 @@ func (f *fixture) request(method, path, ct string, body []byte, org string, want
 
 func newFixture(t *testing.T, db *store.DB, cfg config.Config) *fixture {
 	t.Helper()
+	return fixtureWithUpload(t, db, cfg, false)
+}
+
+func fixtureWithUpload(t *testing.T, db *store.DB, cfg config.Config, damaged bool) *fixture {
+	t.Helper()
 	f := &fixture{t: t, db: db, dir: t.TempDir(), mux: http.NewServeMux()}
 	var err error
 	f.disk, err = blob.NewDisk(f.dir)
@@ -89,6 +94,10 @@ func newFixture(t *testing.T, db *store.DB, cfg config.Config) *fixture {
 	var pdf, body bytes.Buffer
 	requireOK(t, p.Output(&pdf))
 	f.original = pdf.Bytes()
+	if damaged {
+		i := bytes.LastIndex(f.original, []byte("startxref"))
+		f.original = append(f.original[:i], []byte("startxref\n12\n%%EOF\n")...)
+	}
 	m := multipart.NewWriter(&body)
 	part, err := m.CreateFormFile("file", "Agreement.pdf")
 	requireOK(t, err)
@@ -250,6 +259,9 @@ func TestConcurrentFinalize(t *testing.T) {
 		})
 		t.Run("certificate_text", func(t *testing.T) {
 			text := strings.Join(strings.Fields(pdfTool(t, "pdftotext", cert, "-", "-")), " ")
+			if strings.Contains(text, "repaired at upload") {
+				t.Fatal("repair statement on a sound upload")
+			}
 			for _, s := range []string{"Alice Buyer", "Bob Seller", "192.0.2.34", "Example Browser", "I accept this agreement."} {
 				if !strings.Contains(text, s) {
 					t.Errorf("missing %q in certificate", s)
@@ -417,6 +429,28 @@ func TestCompletionMailSizeCap(t *testing.T) {
 				if !strings.Contains(msg.BodyText, url) || !strings.Contains(msg.BodyHTML, url) {
 					t.Fatalf("missing link for %s", name)
 				}
+			}
+		}
+	})
+}
+
+func TestCertificateDescribesUploadRepair(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		f := fixtureWithUpload(t, db, config.Default(), true)
+		var repaired string
+		requireOK(t, db.QueryRowContext(t.Context(), `SELECT v.sha256 FROM envelopes e
+			JOIN document_versions v ON v.id=e.document_version_id WHERE e.id=?`, f.id).Scan(&repaired))
+		if repaired == digest(f.original) {
+			t.Fatal("expected a repaired PDF")
+		}
+		f.sign(0)
+		f.sign(1)
+		requireOK(t, f.service.handle(t.Context(), f.job()))
+		cert := f.download("certificate.pdf", "org", 200)
+		text := strings.Join(strings.Fields(pdfTool(t, "pdftotext", cert, "-", "-")), "")
+		for _, want := range []string{"TheoriginalPDFwasrepairedatupload.", digest(f.original), repaired, "rebuiltcross-referencetable"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("certificate missing %q", want)
 			}
 		}
 	})

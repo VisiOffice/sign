@@ -170,11 +170,12 @@ type recipient struct {
 	status, role                                       string
 	code                                               *string
 	issued, notified, voidNotice, signed, signedNotice *time.Time
+	urlDelivery                                        bool
 	reminders                                          int
 }
 
 func recipients(ctx context.Context, tx *store.Tx, eid string) ([]recipient, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id,name,email,order_index,status,role,access_code_hash,link_issued_at,notified_at,void_notice_at,signed_at,signed_notice_at,reminder_count
+	rows, err := tx.QueryContext(ctx, `SELECT id,name,email,order_index,status,role,access_code_hash,link_issued_at,notified_at,void_notice_at,signed_at,signed_notice_at,reminder_count,url_delivery
 	FROM signers WHERE envelope_id=? ORDER BY order_index,id`, eid)
 	if err != nil {
 		return nil, err
@@ -183,7 +184,7 @@ func recipients(ctx context.Context, tx *store.Tx, eid string) ([]recipient, err
 	var result []recipient
 	for rows.Next() {
 		var p recipient
-		if err := rows.Scan(&p.id, &p.to.Name, &p.to.Email, &p.order, &p.status, &p.role, &p.code, &p.issued, &p.notified, &p.voidNotice, &p.signed, &p.signedNotice, &p.reminders); err != nil {
+		if err := rows.Scan(&p.id, &p.to.Name, &p.to.Email, &p.order, &p.status, &p.role, &p.code, &p.issued, &p.notified, &p.voidNotice, &p.signed, &p.signedNotice, &p.reminders, &p.urlDelivery); err != nil {
 			return nil, err
 		}
 		result = append(result, p)

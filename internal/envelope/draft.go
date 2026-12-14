@@ -43,14 +43,15 @@ type SignerInput struct {
 // version when versionID is empty, titled after the document and holding its suggested fields.
 func createDraft(ctx context.Context, tx *store.Tx, a actor.Actor, documentID, versionID string) (string, error) {
 	var version, title string
-	var data []byte
-	query := `SELECT d.title,v.id,v.suggested_fields FROM documents d JOIN document_versions v ON v.document_id=d.id WHERE d.id=? AND d.org_id=?`
+	var data, report []byte
+	var sha string
+	query := `SELECT d.title,v.id,v.suggested_fields,v.sha256,v.repair_report FROM documents d JOIN document_versions v ON v.document_id=d.id WHERE d.id=? AND d.org_id=?`
 	args := []any{documentID, a.OrgID}
 	if versionID != "" {
 		query += " AND v.id=?"
 		args = append(args, versionID)
 	}
-	err := tx.QueryRowContext(ctx, query+" ORDER BY v.created_at DESC,v.id DESC LIMIT 1", args...).Scan(&title, &version, &data)
+	err := tx.QueryRowContext(ctx, query+" ORDER BY v.created_at DESC,v.id DESC LIMIT 1", args...).Scan(&title, &version, &data, &sha, &report)
 	if err != nil {
 		return "", err
 	}
@@ -67,7 +68,16 @@ func createDraft(ctx context.Context, tx *store.Tx, a actor.Actor, documentID, v
 			return "", err
 		}
 	}
-	return id, record(ctx, tx, id, audit.ActionEnvelopeCreated, caller(a), map[string]any{"document_version_id": version})
+	meta := map[string]any{"document_version_id": version}
+	note, err := UploadRepairNote(report, sha)
+	if err != nil {
+		return "", err
+	}
+	if note != "" {
+		meta["upload_repair"] = note
+		meta["repair_report_sha256"] = digest(report)
+	}
+	return id, record(ctx, tx, id, audit.ActionEnvelopeCreated, caller(a), meta)
 }
 
 func insertField(ctx context.Context, tx *store.Tx, id string, f Placement) error {
@@ -379,6 +389,8 @@ func ready(ctx context.Context, tx *store.Tx, e Envelope) error {
 // SendOptions configures sending a draft. A nil member keeps the draft's message, sets no
 // access code, and keeps the draft's expiry (14 days when it has none).
 type SendOptions struct {
+	// URLSigners are internal signer IDs whose invitations the API caller delivers.
+	URLSigners  []string        `json:"-"`
 	AddCC       []CopyRecipient `json:"add_cc,omitempty"`
 	NotifyCC    bool            `json:"notify_cc,omitempty"`
 	Message     *string         `json:"message"`
@@ -389,6 +401,12 @@ type SendOptions struct {
 func sendDraft(ctx context.Context, tx *store.Tx, a actor.Actor, e Envelope, req SendOptions) error {
 	if e.Status != "draft" {
 		return StateError("only a draft can be sent")
+	}
+	for _, sid := range req.URLSigners {
+		var updated string
+		if err := tx.QueryRowContext(ctx, "UPDATE signers SET url_delivery=TRUE WHERE envelope_id=? AND id=? AND lower(role)<>'cc' RETURNING id", e.ID, sid).Scan(&updated); err != nil {
+			return err
+		}
 	}
 	for _, recipient := range req.AddCC {
 		if _, err := addCopy(ctx, tx, e.ID, recipient); err != nil {

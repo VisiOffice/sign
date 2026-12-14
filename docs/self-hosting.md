@@ -212,6 +212,11 @@ export VISISIGN_DATABASE_URL='postgres://visisign:…@db.internal:5432/visisign?
 
 `jobs.workers` sets the number of concurrent job workers per instance on Postgres.
 
+A daily job removes expired completion download grants and finished webhook deliveries with
+their attempt history. Set `webhooks.retention` to a positive duration such as `"720h"` (the
+30-day default). Both the event and its latest attempt must be older than the retention period.
+Pending deliveries keep their full attempt history.
+
 ## 7. Single sign-on (OIDC)
 
 Any OpenID Connect provider works (Keycloak, Authentik, Google Workspace, Microsoft Entra ID,

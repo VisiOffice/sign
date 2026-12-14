@@ -134,7 +134,7 @@ func correctSigner(ctx context.Context, tx *store.Tx, eid string, c SignerCorrec
 		if _, err := tx.ExecContext(ctx, "DELETE FROM signer_links WHERE signer_id=?", sid); err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE signers SET user_id=NULL,link_issued_at=NULL,notified_at=NULL,reminder_count=0,
+		if _, err := tx.ExecContext(ctx, `UPDATE signers SET user_id=NULL,url_delivery=FALSE,link_issued_at=NULL,notified_at=NULL,reminder_count=0,
 			consented_at=NULL,consent_version=NULL,consent_text='',
 			status=CASE WHEN status='viewed' THEN 'waiting' ELSE status END WHERE id=?`, sid); err != nil {
 			return nil, err

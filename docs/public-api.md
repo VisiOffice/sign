@@ -126,7 +126,7 @@ Whose turn it is:
 - `signing_order: "everyone"`: every signer, from the moment the request is sent. Each URL signer
   gets their link in the create response.
 - `signing_order: "one_at_a_time"`: signers in `order`. Only the first signer's link is in the
-  create response. For a later signer, call
+  create response. Later URL signers receive their invitations from your integration. Call
   `GET /v1/signature_requests/{id}/signers/{signer_id}/signing_url` once the previous signer has
   signed (watch for `signature_request.signed`); before their turn it answers `409 conflict`.
 
@@ -139,10 +139,6 @@ Whose turn it is:
 The same call works for any signer whose turn it is, including an email signer (whose emailed
 link then stops working), and is how to get a fresh link when one has expired or was lost. It is
 `409` once the request is completed, cancelled or expired.
-
-Known gap: VisiSign still emails an invitation to a later `one_at_a_time` signer when their turn
-comes, even if they were created with `delivery: "url"`. Calling `signing_url` for them revokes
-that email's link.
 
 A reminder (`/remind`) emails the signer a fresh link, which revokes any URL issued to them.
 

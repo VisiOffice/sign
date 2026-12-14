@@ -293,10 +293,26 @@ func (s *Service) UploadWith(ctx context.Context, a actor.Actor, src Source, att
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO document_versions (id,document_id,blob_key,sha256,page_count,page_sizes,suggested_fields,markdown_source,repair_report,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`, d.VersionID, d.ID, key, d.SHA, d.PageCount, string(dims), string(fields), source, repairReport, now)
-		if err == nil && attach != nil {
+		if err != nil {
+			return err
+		}
+		if d.Repair != nil {
+			// A standalone document or template upload has no envelope chain yet.
+			detail, err := json.Marshal(map[string]any{
+				"document_version_id": d.VersionID, "actor": caller(a), "repair": d.Repair,
+			})
+			if err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `INSERT INTO org_audit_events (id,org_id,actor_user_id,event_type,detail,created_at)
+				VALUES (?,?,?,'document.repaired',?,?)`, store.NewID(), a.OrgID, nullable(a.UserID), string(detail), now); err != nil {
+				return fmt.Errorf("recording upload repair: %w", err)
+			}
+		}
+		if attach != nil {
 			return attach(tx, d)
 		}
-		return err
+		return nil
 	})
 	return d, err
 }
