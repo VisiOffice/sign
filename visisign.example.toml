@@ -1,0 +1,40 @@
+# Copy to visisign.toml. Every key can also be set as an environment variable:
+# VISISIGN_ + the key in upper case with dots as underscores (e.g. VISISIGN_DATABASE_URL).
+
+base_url = "http://localhost:8080"
+addr = ":8080"
+
+# SQLite by default; Postgres: "postgres://user:pass@host/db"
+database_url = "sqlite:///data/visisign.db"
+
+[storage]
+# "disk", "s3" or "drive"
+backend = "disk"
+path = "/data/files"
+# s3: endpoint, bucket, region, access_key_id, secret_access_key
+
+[auth]
+builtin = true
+# [auth.oidc]
+# issuer = "https://accounts.example.com"
+# client_id = ""
+# client_secret = ""
+# allowed_domains = ["example.com"]
+
+[mail]
+# from = "VisiSign <sign@example.com>"
+# smtp_host = ""
+# smtp_port = 587
+# smtp_user = ""
+# smtp_password = ""
+
+[session]
+idle = "1h"
+absolute = "24h"
+
+[seal]
+# Off unless a certificate is configured.
+# cert = "/secrets/seal.pem"
+# key = "/secrets/seal.key"
+# tsa_url = ""
+# level = "B-T"

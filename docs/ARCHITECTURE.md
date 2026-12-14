@@ -1,0 +1,83 @@
+# Architecture
+
+Status: pre-alpha. This describes the target; sections are built phase by phase.
+
+## Shape
+
+```
+     sign.visioffice.app (hosted)            visisign.example.com (self-hosted)
+                │                                        │
+                └──────────────── reverse proxy ─────────┘
+                                   │
+     ┌─────────────────────────────┴──────────────────────────────┐
+     │ visisign (one static Go binary, FROM scratch image)         │
+     │  web app (embedded SPA)        /sign/:token signing pages   │
+     │  /api/*   /v1/* public API     /mcp + OAuth (later)         │
+     │  auth: built-in accounts | any OIDC provider                │
+     │  jobs: mail outbox, reminders, expiry, finalize             │
+     │  pdfsign: stamp, certificate, PAdES seal                    │
+     └──────┬───────────────────┬─────────────────────┬────────────┘
+            │                   │                     │
+     SQLite | Postgres    disk | S3 | Drive        SMTP
+```
+
+- **One binary.** Self-hosters run one container. The web app is built with Vite and embedded.
+- **Database:** SQLite by default (pure Go driver, so the binary stays static), Postgres for larger
+  installs and the hosted copy. Numbered SQL migrations, embedded, applied at startup.
+- **Jobs** run in-process from a database-backed queue. No Redis.
+
+## Sign-in
+
+- **Built-in accounts (default).** First start prints a one-time setup link to the log; whoever opens
+  it creates the first admin. Sign-in by passkey, or by emailed link when mail is configured; an
+  optional password. Admins invite users. `visisign user` subcommands recover locked-out admins.
+- **Any OIDC provider.** Issuer URL, client id, client secret. Code flow with PKCE S256, nonce and
+  state; ID token checked against the provider's JWKS. Optional allowed email domains.
+- Both can be on at once. Users are keyed by (issuer, subject).
+- The hosted copy is the OIDC mode pointed at Visi Accounts (`https://accounts.visioffice.app`).
+  Sessions have their own idle and absolute limits because providers may not offer refresh or
+  central sign-out.
+
+## Signers without an account
+
+- Each signer gets a 256-bit random token by email; only its SHA-256 is stored. Default expiry 14 days;
+  revoked on void, correction, re-issue or completion.
+- The first visit exchanges the token for a short-lived signer session cookie and redirects to a URL
+  without the token. Signing pages send `Referrer-Policy: no-referrer`.
+- Optional second factor: an access code from the sender, or a one-time code by email.
+- Every action re-checks that the envelope is active, unexpired, verified and that it is this
+  signer's turn. The consent text shown is stored per signer and hashed into the audit chain.
+
+## Files
+
+`internal/blob` is one interface with three backends:
+
+| Backend | Use |
+|---|---|
+| disk | self-host default |
+| S3-compatible | self-host option (R2, B2, MinIO, AWS) |
+| Drive (VisiOffice) | hosted default: documents live in the user's Drive |
+
+Whatever the backend, VisiSign records each file's SHA-256 and checks it on read, and finished files
+must be stored write-once (a lock on Drive, Object Lock or write-once keys on S3, read-only on disk).
+
+## Evidence
+
+- **Stamping** is an incremental PDF update: the uploaded bytes are kept exactly; field values are
+  appended as one revision. Placement follows the page as displayed (CropBox, /Rotate).
+- **Completion certificate:** every signer, consent, hash and the full audit trail, over as many
+  pages as needed.
+- **Audit trail:** append-only and hash-chained; the chain's final hash is printed on the
+  certificate and covered by the seal.
+- **Seal (optional):** PAdES B-B to B-LTA with an RFC 3161 timestamp authority; fails closed rather
+  than producing a weaker document. Off unless a certificate is configured.
+
+## Hosted-only features
+
+Off by default; each has a setting: organisations and plan from the suite (`suite.*`), Stripe billing,
+send limits, SMS, AI field detection, virus scanning, signup captcha, and Drive storage.
+
+## Public API
+
+`/v1` (API keys, `Bearer vsk_…`), signature requests and templates, outgoing webhooks signed with
+HMAC-SHA256 (`X-VisiSign-Signature: t=<unix>,v1=<hex>`). Breaking changes go to a new version.
