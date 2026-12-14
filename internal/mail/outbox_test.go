@@ -29,7 +29,6 @@ func eachDB(t *testing.T, fn func(t *testing.T, db *store.DB)) {
 	storetest.Each(t, fn)
 }
 
-
 func startTestQueue(t *testing.T, db *store.DB, outbox *mail.Outbox) *jobs.Queue {
 	t.Helper()
 	q := jobs.New(db, jobs.Options{
