@@ -2,6 +2,8 @@ package templates_test
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"mime/multipart"
 	"net/http"
@@ -225,9 +227,12 @@ func TestPDFTemplateWithTwoRolesAndEnvelopeCreation(t *testing.T) {
 			t.Fatalf("default value or validation pattern lost: %+v", tmpl.Fields[0])
 		}
 
+		// The pinned PDF previews before any envelope uses it.
+		f.request(http.MethodGet, "/api/templates/"+tmpl.ID+"/document", "", nil, http.StatusOK)
 		// Create a draft envelope (send: false) with role mapping.
 		draft := envResponse(t, f.json(http.MethodPost, "/api/templates/"+tmpl.ID+"/envelopes", map[string]any{
 			"title":   "123 Main St Lease",
+			"cc":      []map[string]string{{"name": "Filing", "email": "filing@example.test"}},
 			"message": "Please review and sign",
 			"send":    false,
 			"roles": []map[string]any{
@@ -239,8 +244,8 @@ func TestPDFTemplateWithTwoRolesAndEnvelopeCreation(t *testing.T) {
 		if !strings.HasPrefix(draft.ID, "sr_") || draft.Status != "draft" || draft.Title != "123 Main St Lease" || draft.Message != "Please review and sign" || draft.Order != "sequential" {
 			t.Fatalf("unexpected draft envelope: %+v", draft)
 		}
-		if len(draft.Signers) != 2 || len(draft.Fields) != 3 {
-			t.Fatalf("expected 2 signers and 3 fields, got %d and %d", len(draft.Signers), len(draft.Fields))
+		if len(draft.Signers) != 3 || draft.Signers[2].Role != "cc" || draft.Signers[2].Email != "filing@example.test" || len(draft.Fields) != 3 {
+			t.Fatalf("expected 2 signers, one CC and 3 fields, got %d and %d", len(draft.Signers), len(draft.Fields))
 		}
 		signerByRole := map[string]envelope.Signer{}
 		for _, s := range draft.Signers {
@@ -295,6 +300,18 @@ func TestPDFTemplateWithTwoRolesAndEnvelopeCreation(t *testing.T) {
 			SELECT ?, document_id, blob_key, sha256, 1, '[]', ? FROM document_versions WHERE id = ?`,
 			store.NewID(), tmpl.CreatedAt.Add(time.Minute), doc.VersionID)
 		got := tmplResponse(t, f.json(http.MethodGet, "/api/templates/"+tmpl.ID, nil, http.StatusOK))
+		preview := httptest.NewRequest(http.MethodGet, "/api/templates/"+tmpl.ID+"/document", nil)
+		rec := httptest.NewRecorder()
+		f.mux.ServeHTTP(rec, preview.WithContext(actor.With(t.Context(), f.actor)))
+		if sum := sha256.Sum256(rec.Body.Bytes()); rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/pdf" || hex.EncodeToString(sum[:]) != doc.SHA {
+			t.Fatalf("preview returned %d with the wrong bytes", rec.Code)
+		}
+		other := actor.Actor{OrgID: "elsewhere", UserID: "other-user", Via: actor.ViaSession}
+		rec = httptest.NewRecorder()
+		f.mux.ServeHTTP(rec, preview.WithContext(actor.With(t.Context(), other)))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("cross-organisation preview returned %d", rec.Code)
+		}
 		if got.DocumentVersionID != doc.VersionID || got.PageCount != 2 {
 			t.Fatalf("template version drifted: got %+v", got)
 		}

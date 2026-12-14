@@ -53,6 +53,7 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	handle("POST /api/templates", s.handleCreate)
 	handle("GET /api/templates", s.handleList)
 	handle("GET /api/templates/{id}", s.handleGet)
+	handle("GET /api/templates/{id}/document", s.handleDocument)
 	handle("PATCH /api/templates/{id}", s.handleUpdate)
 	handle("POST /api/templates/{id}/archive", s.handleArchive)
 	handle("DELETE /api/templates/{id}", s.handleDelete)
@@ -91,6 +92,28 @@ func (s *Service) handleGet(w http.ResponseWriter, r *http.Request, a actor.Acto
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"template": tmpl})
 	return nil
+}
+
+// handleDocument serves the PDF version the template pins, read and hash-checked from the blob store.
+func (s *Service) handleDocument(w http.ResponseWriter, r *http.Request, a actor.Actor) error {
+	id, err := templateID(r)
+	if err != nil {
+		return err
+	}
+	var version string
+	if err := s.db.QueryRowContext(r.Context(), "SELECT document_version_id FROM templates WHERE id=? AND org_id=?", id, a.OrgID).Scan(&version); err != nil {
+		return err
+	}
+	data, err := s.envelopes.VersionPDF(r.Context(), a.OrgID, version)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/pdf")
+	w.Header().Set("Content-Disposition", `attachment; filename="template.pdf"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, err = w.Write(data)
+	return err
 }
 
 func (s *Service) handleList(w http.ResponseWriter, r *http.Request, a actor.Actor) error {

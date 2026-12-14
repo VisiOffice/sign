@@ -615,3 +615,59 @@ export interface WebhookDetail {
 
 export type CreateWebhook = Pick<WebhookEndpoint, 'url' | 'events'>
 export type UpdateWebhook = Partial<Pick<WebhookEndpoint, 'events' | 'enabled' | 'url'>>
+
+// --- Templates (session API) ---
+export interface TemplateRole {
+  id: string
+  name: string
+  order: number
+  default_name?: string
+  default_email?: string
+}
+
+export interface TemplateField extends Pick<EnvelopeField,
+  'id' | 'type' | 'page' | 'x' | 'y' | 'width' | 'height' | 'required' | 'label'> {
+  role_id: string
+  role: string
+  validation_pattern: string
+  default_value: string | null
+}
+
+export interface TemplateSummary {
+  id: string
+  name: string
+  description: string
+  roles: TemplateRole[]
+  document_id: string
+  document_version_id: string
+  source_kind: 'pdf' | 'markdown'
+  page_count: number
+  document_sha256: string
+  signing_order: SigningOrder
+  created_by: string
+  created_at: string
+  updated_at: string
+  archived_at: string | null
+}
+
+export interface Template extends TemplateSummary {
+  fields: TemplateField[]
+}
+
+export interface TemplateUpdate {
+  name: string
+  signing_order: SigningOrder
+  roles: Array<Omit<TemplateRole, 'id'> & { id?: string }>
+  fields: Array<Omit<TemplateField, 'role_id'>>
+}
+
+export interface UseTemplateRequest {
+  roles: Array<{ role: string; name: string; email: string }>
+  message: string
+  cc: Array<{ name: string; email: string }>
+}
+
+export interface TemplateList {
+  templates: TemplateSummary[]
+  next_cursor: string | null
+}

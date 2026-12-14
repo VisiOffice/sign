@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useId, useRef, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 
 export interface DialogProps {
@@ -18,23 +18,26 @@ export function Dialog({
   maxWidthClass = 'max-w-lg',
   children,
 }: DialogProps) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const titleId = useId()
   useEffect(() => {
-    if (!open) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, onClose])
+    const dialog = ref.current
+    if (!open || !dialog) return
+    dialog.showModal()
+    return () => dialog.close()
+  }, [open])
 
   if (!open) return null
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="dialog-title"
+    <dialog
+      ref={ref}
+      aria-labelledby={titleId}
+      className="fixed inset-0 m-0 flex h-dvh max-h-none w-full max-w-none items-end justify-center bg-transparent p-0 text-[var(--text-primary)] backdrop:bg-transparent sm:items-center sm:p-4"
+      onCancel={event => {
+        event.preventDefault()
+        onClose()
+      }}
     >
       <div
         className="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px]"
@@ -46,7 +49,7 @@ export function Dialog({
         <div className="flex items-start justify-between gap-4 border-b border-[var(--border-default)] px-5 py-4">
           <div>
             <h2
-              id="dialog-title"
+              id={titleId}
               className="text-base font-semibold text-[var(--text-primary)]"
             >
               {title}
@@ -66,6 +69,6 @@ export function Dialog({
         </div>
         <div className="p-5">{children}</div>
       </div>
-    </div>
+    </dialog>
   )
 }

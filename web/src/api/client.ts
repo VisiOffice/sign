@@ -1,4 +1,5 @@
 import type { CreateWebhook, UpdateWebhook, WebhookDetail, WebhookEndpoint, WebhookList } from './types'
+import type { Template, TemplateList, TemplateUpdate, UseTemplateRequest } from './types'
 import { mockStore } from './mock'
 import { createPasskey, getPasskey } from '@/lib/webauthn'
 import {
@@ -265,6 +266,49 @@ export const api = {
       return requestBytes(`/api/envelopes/${encodedId}/certificate.pdf`)
     }
     return requestBytes(`/api/envelopes/${encodedId}/document`)
+  },
+
+  // --- Templates (session API) ---
+  listTemplates(includeArchived: boolean, cursor?: string): Promise<TemplateList> {
+    if (isMockApi) return mockStore.listTemplates(includeArchived, cursor)
+    const params = new URLSearchParams({ include_archived: String(includeArchived) })
+    if (cursor) params.set('cursor', cursor)
+    return requestJson(`/api/templates?${params}`)
+  },
+
+  createTemplate(envelopeId: string, name: string): Promise<{ template: Template }> {
+    if (isMockApi) return mockStore.createTemplate(envelopeId, name)
+    return requestJson('/api/templates', { method: 'POST', body: JSON.stringify({ envelope_id: envelopeId, name }) })
+  },
+
+  getTemplate(id: string): Promise<{ template: Template }> {
+    if (isMockApi) return mockStore.getTemplate(id)
+    return requestJson(`/api/templates/${encodeURIComponent(id)}`)
+  },
+
+  getTemplatePdf(id: string): Promise<Uint8Array> {
+    if (isMockApi) return mockStore.getTemplatePdf(id)
+    return requestBytes(`/api/templates/${encodeURIComponent(id)}/document`)
+  },
+
+  updateTemplate(id: string, payload: TemplateUpdate): Promise<{ template: Template }> {
+    if (isMockApi) return mockStore.updateTemplate(id, payload)
+    return requestJson(`/api/templates/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload) })
+  },
+
+  archiveTemplate(id: string): Promise<{ template: Template }> {
+    if (isMockApi) return mockStore.archiveTemplate(id)
+    return requestJson(`/api/templates/${encodeURIComponent(id)}/archive`, { method: 'POST' })
+  },
+
+  async deleteTemplate(id: string): Promise<void> {
+    if (isMockApi) { await mockStore.archiveTemplate(id); return }
+    return requestJson(`/api/templates/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+
+  useTemplate(id: string, payload: UseTemplateRequest): Promise<EnvelopeResponse> {
+    if (isMockApi) return mockStore.useTemplate(id, payload)
+    return requestJson(`/api/templates/${encodeURIComponent(id)}/envelopes`, { method: 'POST', body: JSON.stringify(payload) })
   },
 
   // --- Signing Flow ---

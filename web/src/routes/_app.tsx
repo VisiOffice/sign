@@ -7,7 +7,7 @@ import {
   useRouterState,
 } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { FileText, LogOut, Settings } from 'lucide-react'
+import { FileText, Files, LogOut, Settings } from 'lucide-react'
 import { api } from '@/api/client'
 import { useTheme } from '@/lib/theme'
 import { BrandMark, Button, Card, Spinner, ThemeToggle } from '@/components/ui'
@@ -98,8 +98,8 @@ function AppShell() {
   return (
     <div className="min-h-dvh flex flex-col">
       <header className="sticky top-0 z-30 border-b border-[var(--border-default)] bg-[var(--bg-surface)]/95 backdrop-blur">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
-          <div className="flex items-center gap-6">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-1 px-2 sm:gap-4 sm:px-6">
+          <div className="flex items-center gap-1 sm:gap-6">
             <Link to="/documents" className="focus:outline-none">
               <BrandMark
                 name={organisation.name || 'VisiSign'}
@@ -112,14 +112,18 @@ function AppShell() {
                 className={navLinkClass(pathname.startsWith('/documents'))}
               >
                 <FileText className="h-4 w-4" />
-                <span>Documents</span>
+                <span className="sr-only sm:not-sr-only">Documents</span>
+              </Link>
+              <Link to="/templates" className={navLinkClass(pathname.startsWith('/templates'))}>
+                <Files className="h-4 w-4" />
+                <span className="sr-only sm:not-sr-only">Templates</span>
               </Link>
               <Link
                 to="/settings"
                 className={navLinkClass(pathname.startsWith('/settings'))}
               >
                 <Settings className="h-4 w-4" />
-                <span>Settings</span>
+                <span className="sr-only sm:not-sr-only">Settings</span>
               </Link>
             </nav>
           </div>

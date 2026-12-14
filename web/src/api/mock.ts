@@ -1,4 +1,5 @@
 import type { CreateWebhook, UpdateWebhook, WebhookDelivery, WebhookEndpoint } from './types'
+import type { Template, TemplateList, TemplateUpdate, UseTemplateRequest } from './types'
 import { generateCertificatePdf, generateSamplePdf } from './samplePdf'
 import {
   ApiError,
@@ -1279,6 +1280,114 @@ class MockStore {
     const bytes = this.pdfs.get(id)
     if (!bytes) throw new ApiError(404, 'not_found', 'Document bytes missing.')
     return bytes.slice()
+  }
+
+  // --- Templates (session API) ---
+  private templates = new Map<string, Template>()
+  private templatePdfs = new Map<string, Uint8Array>()
+  private templateSources = new Map<string, string[]>()
+
+  async listTemplates(includeArchived: boolean, cursor?: string): Promise<TemplateList> {
+    this.requireAuth()
+    const all = [...this.templates.values()].reverse().filter(t => includeArchived || !t.archived_at)
+    const start = cursor ? all.findIndex(t => t.id === cursor) + 1 : 0
+    const page = all.slice(start, start + 50)
+    return { templates: structuredClone(page), next_cursor: start + page.length < all.length ? page[page.length - 1]!.id : null }
+  }
+
+  async createTemplate(envelopeId: string, name: string) {
+    const { envelope } = await this.getEnvelope(envelopeId)
+    const bytes = await this.getEnvelopePdf(envelopeId)
+    const { getDocument, GlobalWorkerOptions } = await import('pdfjs-dist')
+    GlobalWorkerOptions.workerSrc = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default
+    const task = getDocument({ data: bytes.slice() })
+    let pageCount: number
+    try {
+      pageCount = (await task.promise).numPages
+    } catch {
+      throw new ApiError(400, 'validation_error', 'Choose a readable, unencrypted PDF.')
+    } finally {
+      await task.destroy()
+    }
+    const now = new Date().toISOString()
+    const template: Template = {
+      id: randomId('tmpl'), name, description: '', roles: [], fields: [],
+      document_id: randomId('doc'), document_version_id: randomId('version'), source_kind: 'pdf',
+      page_count: pageCount, document_sha256: envelope.document_sha256,
+      signing_order: envelope.signing_order, created_by: this.user.id,
+      created_at: now, updated_at: now, archived_at: null,
+    }
+    if (crypto.subtle) {
+      const digest = await crypto.subtle.digest('SHA-256', new Uint8Array(bytes))
+      template.document_sha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+    }
+    this.templates.set(template.id, template)
+    this.templateSources.set(template.id, [envelopeId])
+    this.templatePdfs.set(template.id, bytes)
+    return { template: structuredClone(template) }
+  }
+
+  private templateRecord(id: string, active = false) {
+    this.requireAuth()
+    const template = this.templates.get(id)
+    if (!template) throw new ApiError(404, 'not_found', 'Template not found.')
+    if (active && template.archived_at) throw new ApiError(409, 'invalid_state', 'Template is archived.')
+    return template
+  }
+
+  async getTemplate(id: string) {
+    return { template: structuredClone(this.templateRecord(id)) }
+  }
+
+  async getTemplatePdf(id: string) {
+    this.templateRecord(id)
+    const source = this.templateSources.get(id)?.find(source => this.envelopes.has(source))
+    if (!source) throw new ApiError(404, 'not_found', 'Original PDF unavailable.')
+    return this.getEnvelopePdf(source)
+  }
+
+  async updateTemplate(id: string, payload: TemplateUpdate) {
+    const template = this.templateRecord(id, true)
+    const roles = payload.roles.map(r => ({ ...r, name: r.name.trim(), id: r.id ?? randomId('role') }))
+    const fields = payload.fields.map(field => {
+      const role = roles.find(r => r.name === field.role)
+      if (!role) throw new ApiError(400, 'validation_error', 'Choose a role for each field.')
+      return { ...field, role_id: role.id }
+    })
+    Object.assign(template, { ...payload, roles, fields, updated_at: new Date().toISOString() })
+    return { template: structuredClone(template) }
+  }
+
+  async archiveTemplate(id: string) {
+    const template = this.templateRecord(id, true)
+    template.archived_at = template.updated_at = new Date().toISOString()
+    return { template: structuredClone(template) }
+  }
+
+  async useTemplate(id: string, payload: UseTemplateRequest): Promise<EnvelopeResponse> {
+    const template = this.templateRecord(id, true)
+    const signers = template.roles.map(role => {
+      const mapping = payload.roles.find(r => r.role === role.name)
+      if (!mapping) throw new ApiError(400, 'validation_error', 'Assign every role.')
+      return { ...mapping, id: randomId('sgn'), order: role.order, is_me: false }
+    })
+    const fields = template.fields.map(f => ({
+      ...f, id: randomId('fld'), signer_id: signers.find(s => s.role === f.role)!.id,
+      default_value: f.default_value ?? undefined,
+    }))
+    const bytes = this.templatePdfs.get(id)!
+    const { envelope } = await this.createEnvelope(new File([new Uint8Array(bytes)], template.name + '.pdf'), template.name)
+    const stored = this.envelopes.get(envelope.id)!
+    stored.document_sha256 = template.document_sha256
+    stored.page_count = template.page_count
+    stored.message = payload.message
+    this.templateSources.get(id)!.push(stored.id)
+    return this.updateEnvelope(envelope.id, {
+      signing_order: template.signing_order, message: payload.message, fields,
+      signers: [...signers, ...payload.cc.map((cc, index) => ({
+        ...cc, id: randomId('cc'), role: 'cc', order: signers.length + index + 1, is_me: false,
+      }))],
+    })
   }
 
   // --- Signing Flow ---

@@ -17,8 +17,11 @@ import { Route as AppSettingsRouteImport } from './routes/_app/settings'
 import { Route as SignIndexRouteImport } from './routes/sign.index'
 import { Route as SignTokenRouteImport } from './routes/sign.$token'
 import { Route as AppDocumentsIndexRouteImport } from './routes/_app/documents.index'
+import { Route as AppTemplatesIndexRouteImport } from './routes/_app/templates.index'
 import { Route as AppDocumentsIdIndexRouteImport } from './routes/_app/documents.$id.index'
 import { Route as AppDocumentsIdEditRouteImport } from './routes/_app/documents.$id.edit'
+import { Route as AppTemplatesIdIndexRouteImport } from './routes/_app/templates.$id.index'
+import { Route as AppTemplatesIdEditRouteImport } from './routes/_app/templates.$id.edit'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -59,6 +62,11 @@ const AppDocumentsIndexRoute = AppDocumentsIndexRouteImport.update({
   path: '/documents/',
   getParentRoute: () => AppRoute,
 } as any)
+const AppTemplatesIndexRoute = AppTemplatesIndexRouteImport.update({
+  id: '/templates/',
+  path: '/templates/',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppDocumentsIdIndexRoute = AppDocumentsIdIndexRouteImport.update({
   id: '/documents/$id/',
   path: '/documents/$id/',
@@ -67,6 +75,16 @@ const AppDocumentsIdIndexRoute = AppDocumentsIdIndexRouteImport.update({
 const AppDocumentsIdEditRoute = AppDocumentsIdEditRouteImport.update({
   id: '/documents/$id/edit',
   path: '/documents/$id/edit',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppTemplatesIdIndexRoute = AppTemplatesIdIndexRouteImport.update({
+  id: '/templates/$id/',
+  path: '/templates/$id/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppTemplatesIdEditRoute = AppTemplatesIdEditRouteImport.update({
+  id: '/templates/$id/edit',
+  path: '/templates/$id/edit',
   getParentRoute: () => AppRoute,
 } as any)
 
@@ -78,8 +96,11 @@ export interface FileRoutesByFullPath {
   '/sign/$token': typeof SignTokenRoute
   '/sign/': typeof SignIndexRoute
   '/documents/': typeof AppDocumentsIndexRoute
+  '/templates/': typeof AppTemplatesIndexRoute
   '/documents/$id/edit': typeof AppDocumentsIdEditRoute
+  '/templates/$id/edit': typeof AppTemplatesIdEditRoute
   '/documents/$id/': typeof AppDocumentsIdIndexRoute
+  '/templates/$id/': typeof AppTemplatesIdIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -89,8 +110,11 @@ export interface FileRoutesByTo {
   '/sign/$token': typeof SignTokenRoute
   '/sign': typeof SignIndexRoute
   '/documents': typeof AppDocumentsIndexRoute
+  '/templates': typeof AppTemplatesIndexRoute
   '/documents/$id/edit': typeof AppDocumentsIdEditRoute
+  '/templates/$id/edit': typeof AppTemplatesIdEditRoute
   '/documents/$id': typeof AppDocumentsIdIndexRoute
+  '/templates/$id': typeof AppTemplatesIdIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -102,8 +126,11 @@ export interface FileRoutesById {
   '/sign/$token': typeof SignTokenRoute
   '/sign/': typeof SignIndexRoute
   '/_app/documents/': typeof AppDocumentsIndexRoute
+  '/_app/templates/': typeof AppTemplatesIndexRoute
   '/_app/documents/$id/edit': typeof AppDocumentsIdEditRoute
+  '/_app/templates/$id/edit': typeof AppTemplatesIdEditRoute
   '/_app/documents/$id/': typeof AppDocumentsIdIndexRoute
+  '/_app/templates/$id/': typeof AppTemplatesIdIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -115,8 +142,11 @@ export interface FileRouteTypes {
     | '/sign/$token'
     | '/sign/'
     | '/documents/'
+    | '/templates/'
     | '/documents/$id/edit'
+    | '/templates/$id/edit'
     | '/documents/$id/'
+    | '/templates/$id/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -126,8 +156,11 @@ export interface FileRouteTypes {
     | '/sign/$token'
     | '/sign'
     | '/documents'
+    | '/templates'
     | '/documents/$id/edit'
+    | '/templates/$id/edit'
     | '/documents/$id'
+    | '/templates/$id'
   id:
     | '__root__'
     | '/'
@@ -138,8 +171,11 @@ export interface FileRouteTypes {
     | '/sign/$token'
     | '/sign/'
     | '/_app/documents/'
+    | '/_app/templates/'
     | '/_app/documents/$id/edit'
+    | '/_app/templates/$id/edit'
     | '/_app/documents/$id/'
+    | '/_app/templates/$id/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -209,6 +245,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppDocumentsIndexRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/templates/': {
+      id: '/_app/templates/'
+      path: '/templates'
+      fullPath: '/templates/'
+      preLoaderRoute: typeof AppTemplatesIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/documents/$id/': {
       id: '/_app/documents/$id/'
       path: '/documents/$id'
@@ -223,21 +266,41 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppDocumentsIdEditRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/templates/$id/': {
+      id: '/_app/templates/$id/'
+      path: '/templates/$id'
+      fullPath: '/templates/$id/'
+      preLoaderRoute: typeof AppTemplatesIdIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/templates/$id/edit': {
+      id: '/_app/templates/$id/edit'
+      path: '/templates/$id/edit'
+      fullPath: '/templates/$id/edit'
+      preLoaderRoute: typeof AppTemplatesIdEditRouteImport
+      parentRoute: typeof AppRoute
+    }
   }
 }
 
 interface AppRouteChildren {
   AppSettingsRoute: typeof AppSettingsRoute
   AppDocumentsIndexRoute: typeof AppDocumentsIndexRoute
+  AppTemplatesIndexRoute: typeof AppTemplatesIndexRoute
   AppDocumentsIdEditRoute: typeof AppDocumentsIdEditRoute
+  AppTemplatesIdEditRoute: typeof AppTemplatesIdEditRoute
   AppDocumentsIdIndexRoute: typeof AppDocumentsIdIndexRoute
+  AppTemplatesIdIndexRoute: typeof AppTemplatesIdIndexRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
   AppSettingsRoute: AppSettingsRoute,
   AppDocumentsIndexRoute: AppDocumentsIndexRoute,
+  AppTemplatesIndexRoute: AppTemplatesIndexRoute,
   AppDocumentsIdEditRoute: AppDocumentsIdEditRoute,
+  AppTemplatesIdEditRoute: AppTemplatesIdEditRoute,
   AppDocumentsIdIndexRoute: AppDocumentsIdIndexRoute,
+  AppTemplatesIdIndexRoute: AppTemplatesIdIndexRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)

@@ -19,6 +19,7 @@ export interface PdfDocumentViewerProps {
   pdfBytes: Uint8Array | null
   zoom?: number
   onPageCount?: (count: number) => void
+  onPlaceAtCenter?: (page: number) => void
   onPageDrop?: (
     pageNumber: number,
     normX: number,
@@ -38,6 +39,7 @@ export interface PdfDocumentViewerProps {
 export function PdfDocumentViewer({
   pdfBytes,
   zoom = 1,
+  onPlaceAtCenter,
   onPageCount,
   onPageDrop,
   onPageClick,
@@ -116,6 +118,7 @@ export function PdfDocumentViewer({
             pdfDoc={pdfDoc}
             pageNumber={pageNumber}
             targetWidth={targetWidth}
+            onPlaceAtCenter={onPlaceAtCenter}
             onDrop={onPageDrop}
             onClick={onPageClick}
             renderOverlay={renderPageOverlay}
@@ -129,6 +132,7 @@ interface PdfPageCanvasProps {
   pdfDoc: PDFDocumentProxy
   pageNumber: number
   targetWidth: number
+  onPlaceAtCenter?: (page: number) => void
   onDrop?: PdfDocumentViewerProps['onPageDrop']
   onClick?: PdfDocumentViewerProps['onPageClick']
   renderOverlay?: PdfDocumentViewerProps['renderPageOverlay']
@@ -138,6 +142,7 @@ function PdfPageCanvas({
   pdfDoc,
   pageNumber,
   targetWidth,
+  onPlaceAtCenter,
   onDrop,
   onClick,
   renderOverlay,
@@ -247,6 +252,10 @@ function PdfPageCanvas({
           })}
         </div>
       </div>
+      {onPlaceAtCenter && (
+        <button type="button" className="text-xs text-[var(--brand)] underline"
+          onClick={() => onPlaceAtCenter(pageNumber)}>Place field at center of page {pageNumber}</button>
+      )}
       <span className="text-[11px] font-medium text-[var(--text-muted)]">
         Page {pageNumber} of {pdfDoc.numPages}
       </span>

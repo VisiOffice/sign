@@ -2,9 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
-  type DragEvent,
   type FormEvent,
 } from 'react'
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
@@ -13,19 +11,12 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
-  Calendar,
-  CheckSquare,
   Copy,
-  Hash,
-  Mail,
-  PenTool,
-  Phone,
   Plus,
   Save,
   Send,
   SlidersHorizontal,
   Trash2,
-  Type,
   UserCheck,
   Users,
   ZoomIn,
@@ -40,13 +31,13 @@ import {
   type SigningOrder,
 } from '@/api/types'
 import {
-  FIELD_TYPES,
   clamp,
   clampFieldRect,
   getFieldTypeMeta,
+  newFieldPlacement,
   getSignerColor,
 } from '@/lib/format'
-import { PdfDocumentViewer } from '@/components/pdf/PdfDocumentViewer'
+import { FieldIcon, FieldPalette, FieldPlacementCanvas } from '@/components/pdf/FieldPlacementCanvas'
 import {
   Button,
   Dialog,
@@ -62,27 +53,6 @@ import {
 export const Route = createFileRoute('/_app/documents/$id/edit')({
   component: DocumentEditorPage,
 })
-
-function FieldIcon({ type, className = 'h-3.5 w-3.5' }: { type: FieldType; className?: string }) {
-  switch (type) {
-    case 'signature':
-      return <PenTool className={className} />
-    case 'initials':
-      return <span className={`inline-flex items-center justify-center font-serif italic font-bold text-[11px] leading-none ${className}`}>In</span>
-    case 'date':
-      return <Calendar className={className} />
-    case 'text':
-      return <Type className={className} />
-    case 'checkbox':
-      return <CheckSquare className={className} />
-    case 'number':
-      return <Hash className={className} />
-    case 'email':
-      return <Mail className={className} />
-    case 'phone':
-      return <Phone className={className} />
-  }
-}
 
 interface EditableSigner {
   role?: string
@@ -305,23 +275,10 @@ function DocumentEditorPage() {
         notify('Add a signer first before placing fields.', 'error')
         return
       }
-      const meta = getFieldTypeMeta(type)
-      const width = meta.defaultWidth
-      const height = meta.defaultHeight
-      const x = clamp(normX - width / 2, 0, 1 - width)
-      const y = clamp(normY - height / 2, 0, 1 - height)
-
       const created: EnvelopeField = {
+        ...newFieldPlacement(type, page, normX, normY),
         id: makeTempId('fld'),
         signer_id: targetSignerId,
-        type,
-        page,
-        x,
-        y,
-        width,
-        height,
-        required: type !== 'checkbox',
-        label: meta.label,
         value: null,
       }
       setFields((prev) => [...prev, created])
@@ -330,26 +287,6 @@ function DocumentEditorPage() {
       setDirty(true)
     },
     [activeSignerId, signers, notify],
-  )
-
-  const handlePageDrop = useCallback(
-    (pageNumber: number, normX: number, normY: number, e: DragEvent<HTMLDivElement>) => {
-      const rawType = e.dataTransfer.getData('application/x-visisign-field') as FieldType
-      if (!rawType) return
-      placeField(rawType, pageNumber, normX, normY)
-    },
-    [placeField],
-  )
-
-  const handlePageClick = useCallback(
-    (pageNumber: number, normX: number, normY: number) => {
-      if (pendingPlaceType) {
-        placeField(pendingPlaceType, pageNumber, normX, normY)
-      } else {
-        setSelectedFieldId(null)
-      }
-    },
-    [pendingPlaceType, placeField],
   )
 
   const updateField = useCallback((fieldId: string, patch: Partial<EnvelopeField>) => {
@@ -677,34 +614,10 @@ function DocumentEditorPage() {
           </p>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
-          {FIELD_TYPES.map((ft) => {
-            const armed = pendingPlaceType === ft.type
-            return (
-              <button
-                key={ft.type}
-                type="button"
-                draggable
-                onDragStart={(e) => {
-                  e.dataTransfer.setData('application/x-visisign-field', ft.type)
-                  e.dataTransfer.effectAllowed = 'copy'
-                }}
-                onClick={() => {
-                  setPendingPlaceType((curr) => (curr === ft.type ? null : ft.type))
-                  setMobilePanel('none')
-                }}
-                className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors cursor-grab active:cursor-grabbing ${
-                  armed
-                    ? 'border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand)]'
-                    : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]'
-                }`}
-              >
-                <FieldIcon type={ft.type} className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">{ft.label}</span>
-              </button>
-            )
-          })}
-        </div>
+        <FieldPalette pendingPlaceType={pendingPlaceType} onChoose={(type) => {
+          setPendingPlaceType(type)
+          setMobilePanel('none')
+        }} />
       </section>
     </div>
   )
@@ -927,35 +840,14 @@ function DocumentEditorPage() {
           {pdfQuery.isLoading ? (
             <Spinner label="Loading PDF pages…" />
           ) : (
-            <PdfDocumentViewer
-              pdfBytes={pdfQuery.data ?? null}
-              zoom={zoom}
-              onPageDrop={handlePageDrop}
-              onPageClick={handlePageClick}
-              renderPageOverlay={({ pageNumber, width, height }) =>
-                fields
-                  .filter((f) => f.page === pageNumber)
-                  .map((field) => {
-                    const sIdx = signerIndexById.get(field.signer_id) ?? 0
-                    const signer = signers[sIdx]
-                    return (
-                      <EditorFieldBox
-                        key={field.id}
-                        field={field}
-                        signerName={
-                          signer?.name.trim() || signer?.email.trim() || `Signer ${sIdx + 1}`
-                        }
-                        signerIndex={sIdx}
-                        pageWidth={width}
-                        pageHeight={height}
-                        selected={field.id === selectedFieldId}
-                        onSelect={() => setSelectedFieldId(field.id)}
-                        onChange={(patch) => updateField(field.id, patch)}
-                        onDelete={() => deleteField(field.id)}
-                      />
-                    )
-                  })
-              }
+            <FieldPlacementCanvas pdfBytes={pdfQuery.data ?? null} zoom={zoom} fields={fields}
+              owner={field => {
+                const index = signerIndexById.get(field.signer_id) ?? 0
+                const signer = signers[index]
+                return { index, name: signer?.name.trim() || signer?.email.trim() || `Signer ${index + 1}` }
+              }}
+              selectedId={selectedFieldId} pendingType={pendingPlaceType} onPlace={placeField}
+              onSelect={setSelectedFieldId} onChange={updateField} onDelete={deleteField}
             />
           )}
         </main>
@@ -1070,150 +962,6 @@ function DocumentEditorPage() {
           </div>
         </form>
       </Dialog>
-    </div>
-  )
-}
-
-interface EditorFieldBoxProps {
-  field: EnvelopeField
-  signerName: string
-  signerIndex: number
-  pageWidth: number
-  pageHeight: number
-  selected: boolean
-  onSelect: () => void
-  onChange: (patch: Partial<EnvelopeField>) => void
-  onDelete: () => void
-}
-
-function EditorFieldBox({
-  field,
-  signerName,
-  signerIndex,
-  pageWidth,
-  pageHeight,
-  selected,
-  onSelect,
-  onChange,
-  onDelete,
-}: EditorFieldBoxProps) {
-  const color = getSignerColor(signerIndex)
-  const dragRef = useRef<{
-    mode: 'move' | 'resize'
-    startClientX: number
-    startClientY: number
-    origX: number
-    origY: number
-    origW: number
-    origH: number
-  } | null>(null)
-
-  const startDrag = (mode: 'move' | 'resize', e: React.PointerEvent<HTMLElement>) => {
-    e.stopPropagation()
-    onSelect()
-    e.currentTarget.setPointerCapture(e.pointerId)
-    dragRef.current = {
-      mode,
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      origX: field.x,
-      origY: field.y,
-      origW: field.width,
-      origH: field.height,
-    }
-  }
-
-  const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
-    const drag = dragRef.current
-    if (!drag || pageWidth === 0 || pageHeight === 0) return
-    const dx = (e.clientX - drag.startClientX) / pageWidth
-    const dy = (e.clientY - drag.startClientY) / pageHeight
-
-    if (drag.mode === 'move') {
-      onChange({
-        x: clamp(drag.origX + dx, 0, Math.max(0, 1 - drag.origW)),
-        y: clamp(drag.origY + dy, 0, Math.max(0, 1 - drag.origH)),
-      })
-    } else {
-      const maxW = Math.max(0.00001, 1 - drag.origX)
-      const maxH = Math.max(0.00001, 1 - drag.origY)
-      const minW = Math.min(field.type === 'checkbox' ? 0.024 : 0.06, maxW)
-      const minH = Math.min(0.022, maxH)
-      onChange({
-        width: clamp(drag.origW + dx, minW, maxW),
-        height: clamp(drag.origH + dy, minH, maxH),
-      })
-    }
-  }
-
-  const handlePointerUp = () => {
-    dragRef.current = null
-  }
-
-  return (
-    <div
-      role="button"
-      tabIndex={0}
-      aria-label={`${field.label || field.type} for ${signerName}`}
-      onClick={(e) => {
-        e.stopPropagation()
-        onSelect()
-      }}
-      onPointerDown={(e) => startDrag('move', e)}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerUp}
-      style={{
-        left: `${field.x * 100}%`,
-        top: `${field.y * 100}%`,
-        width: `${field.width * 100}%`,
-        height: `${field.height * 100}%`,
-        borderColor: color.border,
-        backgroundColor: color.bg,
-        color: color.text,
-        touchAction: 'none',
-      }}
-      className={`group absolute rounded-[4px] border-[1.5px] flex items-center justify-center px-1.5 cursor-move select-none transition-shadow ${
-        selected ? 'z-20 ring-2 ring-offset-1 ring-[var(--brand)]' : 'z-10'
-      }`}
-    >
-      <div className="flex items-center gap-1 min-w-0 text-[11px] font-medium leading-none">
-        <FieldIcon type={field.type} className="h-3 w-3 shrink-0" />
-        {field.type !== 'checkbox' && (
-          <span className="truncate">
-            {field.label || field.type}
-            {field.required ? ' *' : ''}
-          </span>
-        )}
-      </div>
-
-      {selected && (
-        <>
-          <button
-            type="button"
-            aria-label="Delete field"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation()
-              onDelete()
-            }}
-            className="absolute -top-2.5 -right-2.5 h-5 w-5 rounded-full bg-[var(--danger)] text-white flex items-center justify-center shadow cursor-pointer"
-          >
-            <Trash2 className="h-2.5 w-2.5" />
-          </button>
-
-          <div
-            role="presentation"
-            title="Drag to resize"
-            onPointerDown={(e) => startDrag('resize', e)}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
-            style={{ backgroundColor: color.border, touchAction: 'none' }}
-            className="absolute -bottom-1.5 -right-1.5 h-3.5 w-3.5 rounded-sm border-2 border-white cursor-nwse-resize shadow"
-          />
-        </>
-      )}
     </div>
   )
 }

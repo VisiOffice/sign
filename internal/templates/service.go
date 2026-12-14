@@ -8,6 +8,7 @@ import (
 
 	"github.com/VisiOffice/sign/internal/actor"
 	"github.com/VisiOffice/sign/internal/envelope"
+	"github.com/VisiOffice/sign/internal/mail"
 	"github.com/VisiOffice/sign/internal/store"
 )
 
@@ -73,12 +74,13 @@ type RoleMapping struct {
 // EnvelopeRequest makes an envelope from a template: every role without both defaults must be
 // mapped. With Send, the envelope is sent at once with AccessCode and ExpiresInDays.
 type EnvelopeRequest struct {
-	Roles         []RoleMapping `json:"roles"`
-	Title         string        `json:"title"`
-	Message       *string       `json:"message"`
-	Send          bool          `json:"send"`
-	AccessCode    *string       `json:"access_code"`
-	ExpiresInDays *int          `json:"expires_in_days"`
+	Roles         []RoleMapping            `json:"roles"`
+	CC            []envelope.CopyRecipient `json:"cc,omitempty"`
+	Title         string                   `json:"title"`
+	Message       *string                  `json:"message"`
+	Send          bool                     `json:"send"`
+	AccessCode    *string                  `json:"access_code"`
+	ExpiresInDays *int                     `json:"expires_in_days"`
 }
 
 type docInfo struct {
@@ -747,6 +749,27 @@ func (s *Service) CreateEnvelope(ctx context.Context, a actor.Actor, id string, 
 	signers, fields, err := buildEnvelopeInputs(t, req.Roles)
 	if err != nil {
 		return envelope.Envelope{}, err
+	}
+
+	seenCC := make(map[string]bool)
+	lastOrder := 0
+	for _, signer := range signers {
+		if strings.EqualFold(signer.Role, "cc") {
+			seenCC[strings.ToLower(signer.Email)] = true
+		}
+		lastOrder = max(lastOrder, signer.Order)
+	}
+	for i, copy := range req.CC {
+		name, email := strings.TrimSpace(copy.Name), strings.TrimSpace(copy.Email)
+		if name == "" || (mail.Address{Name: name, Email: email}).Validate("recipient") != nil {
+			return envelope.Envelope{}, ValidationError("each CC recipient needs a name and a valid email")
+		}
+		key := strings.ToLower(email)
+		if seenCC[key] {
+			return envelope.Envelope{}, ValidationError("duplicate CC email")
+		}
+		seenCC[key] = true
+		signers = append(signers, envelope.SignerInput{Name: name, Email: email, Role: "cc", Order: lastOrder + i + 1})
 	}
 
 	title := strings.TrimSpace(req.Title)

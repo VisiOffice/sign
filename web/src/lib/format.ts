@@ -123,3 +123,11 @@ export function clampFieldRect(rect: {
   const [y, height] = clampAxis(rect.y, rect.height)
   return { x, y, width, height }
 }
+
+export function newFieldPlacement(type: FieldType, page: number, centerX: number, centerY: number) {
+  const { defaultWidth: width, defaultHeight: height, label } = getFieldTypeMeta(type)
+  return {
+    type, page, label, required: type !== 'checkbox',
+    ...clampFieldRect({ x: centerX - width / 2, y: centerY - height / 2, width, height }),
+  }
+}
