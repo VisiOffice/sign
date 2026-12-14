@@ -156,6 +156,22 @@ cannot reach anything but the signing API and its own assets.
 
 ## Webhooks
 
+Organisation owners and admins can manage the same endpoints in **Settings → Webhooks**.
+Choose **Add webhook**, enter a public HTTPS URL, select the signature request events,
+and copy the signing secret. **All events** includes future event types. You can change
+subscriptions, disable or enable an endpoint, queue a test, or delete the endpoint and
+its delivery history.
+
+**Recent deliveries** shows the latest 20 events for an endpoint, newest first. Each row
+shows its status, attempt count, latest HTTP response code and time of the latest attempt
+(or the event time while queued). A dash in the HTTP column means no response was recorded
+for the latest attempt. Use **Refresh deliveries** to check a queued test.
+
+The app uses the session routes `GET` and `POST /api/webhooks`, `GET`, `PATCH` and
+`DELETE /api/webhooks/{id}`, and `POST /api/webhooks/{id}/test`. List responses include
+`event_types` for the subscription options. Endpoint detail includes `deliveries`.
+Writes use the same browser origin check as API key settings.
+
 An endpoint receives `signature_request.sent`, `.viewed`, `.signed`, `.declined`, `.completed`,
 `.cancelled` and `.expired` for its organisation's requests, or only the `events` it lists. Each
 delivery is a POST with
@@ -177,7 +193,7 @@ turns it back on. `completed` is sent once the signed PDF and certificate are st
   emailed every signer and also returned `signing_url`/`embed_url` for all of them. The new
   `signing_url` endpoint replaces the old links of later sequential signers. `/sign/invite/…`
   and the `202` "not your turn yet" page are gone.
-- **Webhook endpoints** are managed with an API key (the old API required a dashboard session).
+- **Webhook endpoints** can be managed with an API key or an administrator session.
   `/v1/api_keys` is not served: keys are managed in the app. Key scopes are gone; a key can do
   everything its organisation's admin can through `/v1`.
 - **Templates.** Role and field ids are strings (the template's own ids), not integers. Template

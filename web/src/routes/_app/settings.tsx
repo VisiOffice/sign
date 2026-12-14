@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowRightLeft, Building2, KeyRound, Code2, Trash2, Upload, User, Users } from 'lucide-react'
+import { ArrowRightLeft, Building2, KeyRound, Code2, Webhook, Trash2, Upload, User, Users } from 'lucide-react'
 import { api, apiFeatures } from '@/api/client'
 import { ApiError, type InviteRole } from '@/api/types'
 import { formatDateShort } from '@/lib/format'
 import { useTheme } from '@/lib/theme'
 import { passkeysSupported } from '@/lib/webauthn'
 import { ApiKeysPanel } from '@/components/settings/ApiKeysPanel'
+import { WebhooksPanel } from '@/components/settings/WebhooksPanel'
 import { InvitesPanel } from '@/components/settings/InvitesPanel'
 import {
   Badge,
@@ -25,7 +26,7 @@ export const Route = createFileRoute('/_app/settings')({
   component: SettingsPage,
 })
 
-type SettingsTab = 'profile' | 'organisation' | 'members' | 'api-keys'
+type SettingsTab = 'profile' | 'organisation' | 'members' | 'api-keys' | 'webhooks'
 
 const COLOR_PRESETS = ['#1e40af', '#0f766e', '#4338ca', '#b45309', '#be123c', '#334155']
 
@@ -237,7 +238,7 @@ function SettingsPage() {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
         <p className="mt-0.5 text-sm text-[var(--text-secondary)]">
-          Manage your profile, organisation, members and API keys.
+          Manage your profile, organisation, members, API keys and webhooks.
         </p>
       </div>
 
@@ -248,6 +249,7 @@ function SettingsPage() {
           {(canManage || apiFeatures.members) &&
             tabBtn('members', 'Members', <Users className="h-4 w-4" />)}
           {canManage && tabBtn('api-keys', 'API keys', <Code2 className="h-4 w-4" />)}
+          {canManage && tabBtn('webhooks', 'Webhooks', <Webhook className="h-4 w-4" />)}
         </nav>
 
         <div className="md:col-span-3 space-y-6">
@@ -611,6 +613,9 @@ function SettingsPage() {
           )}
 
           {tab === 'api-keys' && canManage && <ApiKeysPanel />}
+          {tab === 'webhooks' && canManage && meQuery.data.organisation && (
+            <WebhooksPanel key={meQuery.data.organisation.id} orgId={meQuery.data.organisation.id} />
+          )}
         </div>
       </div>
 

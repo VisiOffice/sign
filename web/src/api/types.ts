@@ -581,3 +581,37 @@ export interface UpdateMemberRequest {
 export interface TransferOwnershipRequest {
   member_id: string
 }
+
+// --- Webhook settings ---
+export interface WebhookEndpoint {
+  id: number
+  url: string
+  events: string[]
+  enabled: boolean
+  consecutive_failures: number
+  created_at: string
+  last_delivery_at?: string
+}
+
+export interface WebhookDelivery {
+  id: number
+  event_type: string
+  status: 'queued' | 'in_progress' | 'retrying' | 'paused' | 'delivered' | 'failed'
+  attempts: number
+  response_code: number | null
+  occurred_at: string
+  attempted_at: string | null
+}
+
+export interface WebhookList {
+  webhook_endpoints: WebhookEndpoint[]
+  event_types: string[]
+}
+
+export interface WebhookDetail {
+  webhook_endpoint: WebhookEndpoint
+  deliveries: WebhookDelivery[]
+}
+
+export type CreateWebhook = Pick<WebhookEndpoint, 'url' | 'events'>
+export type UpdateWebhook = Partial<Pick<WebhookEndpoint, 'events' | 'enabled' | 'url'>>

@@ -1,3 +1,4 @@
+import type { CreateWebhook, UpdateWebhook, WebhookDelivery, WebhookEndpoint } from './types'
 import { generateCertificatePdf, generateSamplePdf } from './samplePdf'
 import {
   ApiError,
@@ -1601,6 +1602,89 @@ class MockStore {
     },
   ]
 
+  // --- Webhook settings (in-memory, no outgoing requests) ---
+  private webhookEvents = ['sent', 'viewed', 'signed', 'declined', 'completed', 'expired', 'cancelled']
+    .map((event) => `signature_request.${event}`)
+  private webhooks = new Map<number, WebhookEndpoint>()
+  private deliveries = new Map<number, WebhookDelivery[]>()
+  private nextWebhookId = 1
+  private nextDeliveryId = 1
+
+  private requireWebhookManager() {
+    this.requireAuth()
+    if (this.user.role !== 'owner' && this.user.role !== 'admin') {
+      throw new ApiError(403, 'forbidden', 'An organization administrator session is required.')
+    }
+  }
+
+  private webhook(id: number) {
+    this.requireWebhookManager()
+    const endpoint = this.webhooks.get(id)
+    if (!endpoint) throw new ApiError(404, 'not_found', 'Webhook endpoint not found.')
+    return endpoint
+  }
+
+  private validateWebhook(req: UpdateWebhook) {
+    if (req.url !== undefined) {
+      const url = URL.canParse(req.url) ? new URL(req.url) : null
+      if (!url || url.protocol !== 'https:' || url.username || url.password || url.hostname === 'localhost') {
+        throw new ApiError(422, 'invalid_subscription', 'Use a public HTTPS URL and supported events.')
+      }
+    }
+    if (req.events?.some((event) => !this.webhookEvents.includes(event))) {
+      throw new ApiError(422, 'invalid_subscription', 'Select supported events.')
+    }
+  }
+
+  async listWebhooks() {
+    this.requireWebhookManager()
+    return structuredClone({ webhook_endpoints: [...this.webhooks.values()], event_types: this.webhookEvents })
+  }
+
+  async createWebhook(req: CreateWebhook) {
+    this.requireWebhookManager()
+    this.validateWebhook(req)
+    const endpoint: WebhookEndpoint = {
+      ...structuredClone(req), id: this.nextWebhookId++, enabled: true,
+      created_at: new Date().toISOString(), consecutive_failures: 0,
+    }
+    this.webhooks.set(endpoint.id, endpoint)
+    const random = crypto.getRandomValues(new Uint8Array(32))
+    const secret = Array.from(random, (byte) => byte.toString(16).padStart(2, '0')).join('')
+    return { webhook_endpoint: structuredClone(endpoint), signing_secret: `whsec_${secret}` }
+  }
+
+  async getWebhook(id: number) {
+    return structuredClone({ webhook_endpoint: this.webhook(id), deliveries: this.deliveries.get(id) ?? [] })
+  }
+
+  async updateWebhook(id: number, req: UpdateWebhook) {
+    const endpoint = this.webhook(id)
+    this.validateWebhook(req)
+    Object.assign(endpoint, structuredClone(req))
+    return { webhook_endpoint: structuredClone(endpoint) }
+  }
+
+  async testWebhook(id: number) {
+    const endpoint = this.webhook(id)
+    if (!endpoint.enabled) throw new ApiError(422, 'disabled', 'Enable the webhook before sending a test.')
+    const at = new Date().toISOString()
+    const delivery: WebhookDelivery = {
+      id: this.nextDeliveryId++, event_type: 'test', status: 'delivered', attempts: 1,
+      response_code: 204, occurred_at: at, attempted_at: at,
+    }
+    endpoint.last_delivery_at = at
+    this.deliveries.set(id, [delivery, ...(this.deliveries.get(id) ?? [])].slice(0, 20))
+    return { delivery_id: delivery.id }
+  }
+
+  async deleteWebhook(id: number) {
+    this.webhook(id)
+    this.webhooks.delete(id)
+    this.deliveries.delete(id)
+  }
+
+  // --- API keys ---
   apiKeys: ApiKey[] = [
     {
       id: 'key_zapier',

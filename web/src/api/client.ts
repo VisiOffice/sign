@@ -1,3 +1,4 @@
+import type { CreateWebhook, UpdateWebhook, WebhookDetail, WebhookEndpoint, WebhookList } from './types'
 import { mockStore } from './mock'
 import { createPasskey, getPasskey } from '@/lib/webauthn'
 import {
@@ -399,6 +400,37 @@ export const api = {
     return requestJson(`/api/settings/invites/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     })
+  },
+
+  // --- Webhook settings ---
+  listWebhooks(): Promise<WebhookList> {
+    if (isMockApi) return mockStore.listWebhooks()
+    return requestJson('/api/webhooks')
+  },
+
+  createWebhook(req: CreateWebhook): Promise<{ webhook_endpoint: WebhookEndpoint; signing_secret: string }> {
+    if (isMockApi) return mockStore.createWebhook(req)
+    return requestJson('/api/webhooks', { method: 'POST', body: JSON.stringify(req) })
+  },
+
+  getWebhook(id: number): Promise<WebhookDetail> {
+    if (isMockApi) return mockStore.getWebhook(id)
+    return requestJson(`/api/webhooks/${id}`)
+  },
+
+  updateWebhook(id: number, req: UpdateWebhook): Promise<{ webhook_endpoint: WebhookEndpoint }> {
+    if (isMockApi) return mockStore.updateWebhook(id, req)
+    return requestJson(`/api/webhooks/${id}`, { method: 'PATCH', body: JSON.stringify(req) })
+  },
+
+  testWebhook(id: number): Promise<{ delivery_id: number }> {
+    if (isMockApi) return mockStore.testWebhook(id)
+    return requestJson(`/api/webhooks/${id}/test`, { method: 'POST' })
+  },
+
+  deleteWebhook(id: number): Promise<void> {
+    if (isMockApi) return mockStore.deleteWebhook(id)
+    return requestJson(`/api/webhooks/${id}`, { method: 'DELETE' })
   },
 
   // --- API keys ---

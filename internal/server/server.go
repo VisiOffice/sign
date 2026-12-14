@@ -115,6 +115,7 @@ func newRoutes(d Deps, tools *mcpserver.Server) *routes {
 
 	d.Envelopes.Routes(r.app)
 	d.APIKeys.Routes(r.app)
+	d.PublicAPI.Webhooks().Routes(r.app)
 	d.Signing.SenderRoutes(r.app)
 	d.Finalize.Routes(r.app)
 	d.Templates.Routes(r.app)
