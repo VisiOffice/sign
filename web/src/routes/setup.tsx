@@ -136,8 +136,8 @@ function SetupPage() {
 
           {!hasToken && step === 'admin' && (
             <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 text-xs text-[var(--text-secondary)]">
-              Open the one-time setup link printed in the server log (it contains a token) to
-              create the first administrator.
+              Run <code>visisign setup-link</code> on the server and open the link to create the
+              first administrator.
             </div>
           )}
 

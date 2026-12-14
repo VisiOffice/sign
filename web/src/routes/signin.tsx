@@ -118,7 +118,9 @@ function SignInPage() {
           <div className="space-y-1.5">
             <h1 className="text-xl font-semibold tracking-tight">Sign in to VisiSign</h1>
             <p className="text-sm text-[var(--text-secondary)]">
-              Send documents for signature and manage completed records.
+              {new URLSearchParams(window.location.search).has('invite')
+                ? 'Sign in with the invited account, then reopen the invitation to join.'
+                : 'Send documents for signature and manage completed records.'}
             </p>
           </div>
 
@@ -140,8 +142,8 @@ function SignInPage() {
             <div className="space-y-5">
               {options.setup_required && (
                 <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 text-xs text-[var(--text-secondary)]">
-                  This server has not been set up yet. Open the one-time setup link printed in
-                  the server log to create the first administrator.
+                  Run <code>visisign setup-link</code> on the server and open the link to create
+                  the first administrator.
                 </div>
               )}
 

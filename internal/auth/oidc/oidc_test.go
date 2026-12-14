@@ -548,3 +548,24 @@ func mustQuery(t *testing.T, raw string) url.Values {
 	}
 	return u.Query()
 }
+
+func TestJWKSExpiry(t *testing.T) {
+	p, f, clk := setup(t, nil)
+	if _, err := signIn(t, p, f); err != nil {
+		t.Fatal(err)
+	}
+	f.set(func(f *fakeProvider) { f.jwksUnavailable = true })
+	clk.Advance(time.Hour)
+	if _, err := signIn(t, p, f); err != nil || f.jwksFetches != 2 {
+		t.Fatalf("stale fallback: fetches %d, err %v", f.jwksFetches, err)
+	}
+	clk.Advance(23 * time.Hour)
+	if _, err := signIn(t, p, f); err == nil {
+		t.Fatal("accepted key 24 hours after last successful refresh")
+	}
+	clk.Advance(jwksMinRefresh)
+	f.set(func(f *fakeProvider) { f.jwksUnavailable = false; f.published = nil })
+	if _, err := signIn(t, p, f); err == nil {
+		t.Fatal("accepted key removed from refreshed set")
+	}
+}

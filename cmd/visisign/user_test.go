@@ -56,3 +56,14 @@ func TestUserCommands(t *testing.T) {
 		t.Fatal("unknown subcommand accepted")
 	}
 }
+
+func TestSetupLinkCommand(t *testing.T) {
+	cfg := writeConfig(t, t.TempDir(), ":0")
+	var out, logs bytes.Buffer
+	if err := run(t.Context(), []string{"setup-link", "--config", cfg}, &out, &logs, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out.String(), "http://localhost:8080/setup?token=") || strings.Contains(logs.String(), "token=") {
+		t.Fatal("setup URL must appear only on stdout")
+	}
+}

@@ -29,6 +29,7 @@ const usage = `usage: visisign <command> [flags]
 
 commands:
   serve     run the server: migrate the database, start jobs, serve HTTP
+  setup-link print a one-time link to create the first administrator
   migrate   apply pending database migrations and exit
   import    import a verified export directory or .tar.gz (see docs/import.md)
   user      manage built-in accounts:
@@ -37,7 +38,7 @@ commands:
               user list                                  list users
   version   print the version
 
-flags (serve, migrate, import, user):
+flags (serve, setup-link, migrate, import, user):
   --config PATH   settings file (default $VISISIGN_CONFIG or ./visisign.toml; may be absent)
   --addr ADDR     listen address, overrides addr (serve only)
 `
@@ -58,6 +59,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, environ [
 		return errors.New("no command")
 	}
 	switch args[0] {
+	case "setup-link":
+		return setupLink(ctx, args[1:], stdout, stderr, environ)
 	case "version":
 		fmt.Fprintln(stdout, server.Version)
 		return nil

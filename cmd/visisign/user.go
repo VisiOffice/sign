@@ -39,7 +39,65 @@ func user(ctx context.Context, args []string, stdout, stderr io.Writer, environ 
 		fmt.Fprint(stderr, usage)
 		return fmt.Errorf("user: unknown subcommand %q", sub)
 	}
-	cfg, logger, err := setup("user "+sub, args[1:], stderr, environ, extra)
+	return accountCommand(ctx, "user "+sub, args[1:], stderr, environ, extra, func(a *auth.Auth) error {
+		switch sub {
+		case "create":
+			u, link, err := a.CreateUser(ctx, email, name, org)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(stdout, "created user %s <%s> (%s)\n", u.Name, u.Email, u.ID)
+			printOrgs(stdout, u)
+			fmt.Fprintf(stdout, "one-time sign-in link (valid 24 hours):\n%s\n", link)
+		case "reset":
+			who := id
+			if who == "" {
+				who = email
+			}
+			u, link, err := a.ResetUser(ctx, who)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(stdout, "reset user %s <%s> (%s): sessions and passkeys revoked\n", u.Name, u.Email, u.ID)
+			fmt.Fprintf(stdout, "one-time sign-in link (valid 24 hours):\n%s\n", link)
+		case "list":
+			users, err := a.ListUsers(ctx)
+			if err != nil {
+				return err
+			}
+			tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+			fmt.Fprintln(tw, "ID\tEMAIL\tNAME\tISSUER\tORGANISATIONS\tPASSKEYS\tSESSIONS\tSTATUS")
+			for _, u := range users {
+				var orgs []string
+				for _, o := range u.Orgs {
+					orgs = append(orgs, o.OrgName+" ("+o.Role+")")
+				}
+				status := "active"
+				if u.Disabled {
+					status = "disabled"
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n", u.ID, u.Email, u.Name, u.Issuer,
+					strings.Join(orgs, ", "), u.Passkeys, u.Sessions, status)
+			}
+			return tw.Flush()
+		}
+		return nil
+	})
+}
+
+func setupLink(ctx context.Context, args []string, stdout, stderr io.Writer, environ []string) error {
+	return accountCommand(ctx, "setup-link", args, stderr, environ, nil, func(a *auth.Auth) error {
+		link, err := a.SetupLink(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(stdout, link)
+		return err
+	})
+}
+
+func accountCommand(ctx context.Context, command string, args []string, stderr io.Writer, environ []string, extra func(*flag.FlagSet), run func(*auth.Auth) error) error {
+	cfg, logger, err := setup(command, args, stderr, environ, extra)
 	if err != nil {
 		return err
 	}
@@ -59,49 +117,7 @@ func user(ctx context.Context, args []string, stdout, stderr io.Writer, environ 
 		return err
 	}
 	defer a.Close()
-
-	switch sub {
-	case "create":
-		u, link, err := a.CreateUser(ctx, email, name, org)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(stdout, "created user %s <%s> (%s)\n", u.Name, u.Email, u.ID)
-		printOrgs(stdout, u)
-		fmt.Fprintf(stdout, "one-time sign-in link (valid 24 hours):\n%s\n", link)
-	case "reset":
-		who := id
-		if who == "" {
-			who = email
-		}
-		u, link, err := a.ResetUser(ctx, who)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(stdout, "reset user %s <%s> (%s): sessions and passkeys revoked\n", u.Name, u.Email, u.ID)
-		fmt.Fprintf(stdout, "one-time sign-in link (valid 24 hours):\n%s\n", link)
-	case "list":
-		users, err := a.ListUsers(ctx)
-		if err != nil {
-			return err
-		}
-		tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "ID\tEMAIL\tNAME\tISSUER\tORGANISATIONS\tPASSKEYS\tSESSIONS\tSTATUS")
-		for _, u := range users {
-			var orgs []string
-			for _, o := range u.Orgs {
-				orgs = append(orgs, o.OrgName+" ("+o.Role+")")
-			}
-			status := "active"
-			if u.Disabled {
-				status = "disabled"
-			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n", u.ID, u.Email, u.Name, u.Issuer,
-				strings.Join(orgs, ", "), u.Passkeys, u.Sessions, status)
-		}
-		return tw.Flush()
-	}
-	return nil
+	return run(a)
 }
 
 func printOrgs(w io.Writer, u auth.UserInfo) {

@@ -129,13 +129,13 @@ func (p *Provider) getJSON(ctx context.Context, u, bearer string, dest any) erro
 	return nil
 }
 
-// keyCache holds the provider's JWKS. It is fetched on first use and refetched when a token names
-// a key it does not hold (key rotation), at most once per jwksMinRefresh so that tokens with
-// made-up key ids cannot make us hammer the provider.
+// keyCache holds the provider's JWKS. Refresh after an hour or on an unknown key. A failed
+// refresh is throttled separately and never extends the 24-hour hard expiry.
 type keyCache struct {
-	mu      sync.Mutex
-	set     *jose.JSONWebKeySet
-	fetched time.Time
+	mu        sync.Mutex
+	set       *jose.JSONWebKeySet
+	fetched   time.Time
+	attempted time.Time
 }
 
 // verificationKeys returns the public keys that may have signed a token with this kid and alg.
@@ -143,16 +143,26 @@ func (p *Provider) verificationKeys(ctx context.Context, meta *metadata, kid str
 	c := &p.keys
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := p.now()
+	var cached []any
 	if c.set != nil {
-		if keys := matchingKeys(c.set, kid, alg); len(keys) > 0 {
-			return keys, nil
-		}
-		if p.now().Sub(c.fetched) < jwksMinRefresh {
-			return nil, errors.New("oidc: no provider key matches the ID token")
+		cached = matchingKeys(c.set, kid, alg)
+		if len(cached) > 0 && now.Sub(c.fetched) < time.Hour {
+			return cached, nil
 		}
 	}
+	if now.Sub(c.attempted) < jwksMinRefresh {
+		if len(cached) > 0 && now.Sub(c.fetched) < 24*time.Hour {
+			return cached, nil
+		}
+		return nil, errors.New("oidc: no current provider key matches the ID token")
+	}
+	c.attempted = now
 	var set jose.JSONWebKeySet
 	if err := p.getJSON(ctx, meta.JWKSURI, "", &set); err != nil {
+		if len(cached) > 0 && p.now().Sub(c.fetched) < 24*time.Hour {
+			return cached, nil
+		}
 		return nil, fmt.Errorf("oidc jwks: %w", err)
 	}
 	c.set, c.fetched = &set, p.now()

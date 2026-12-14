@@ -11,6 +11,7 @@ import (
 
 	"github.com/VisiOffice/sign/internal/actor"
 	"github.com/VisiOffice/sign/internal/httpx"
+	"github.com/VisiOffice/sign/internal/mail"
 	"github.com/VisiOffice/sign/internal/store"
 )
 
@@ -36,12 +37,12 @@ type inviteJSON struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// insertInvite stores an invite. tokenHash may be empty for invites accepted only through an
-// OIDC sign-in with the same verified email; invitedBy may be empty.
-func (a *Auth) insertInvite(ctx context.Context, q store.Querier, orgID, email, name, role, tokenHash, invitedBy string) error {
-	_, err := a.insertInviteID(ctx, q, orgID, email, name, role, tokenHash, invitedBy)
-	return err
-}
+// Operator-issued setup and import invites have no inviting member. All other
+// grants depend on the inviter's current membership, including at consumption.
+const inviteAuthority = `(operator_issued OR EXISTS (
+ SELECT 1 FROM memberships m JOIN users inviter ON inviter.id=m.user_id
+ WHERE m.org_id=invites.org_id AND m.user_id=invites.invited_by AND inviter.disabled_at IS NULL
+ AND ((invites.role='member' AND m.role IN ('owner','admin')) OR (invites.role='admin' AND m.role='owner'))))`
 
 func (a *Auth) insertInviteID(ctx context.Context, q store.Querier, orgID, email, name, role, tokenHash, invitedBy string) (string, error) {
 	id := store.NewID()
@@ -54,9 +55,9 @@ func (a *Auth) insertInviteID(ctx context.Context, q store.Querier, orgID, email
 		by = invitedBy
 	}
 	if _, err := q.ExecContext(ctx,
-		`INSERT INTO invites (id, org_id, email, name, role, token_hash, invited_by, created_at, expires_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, orgID, email, name, role, th, by, now, now.Add(inviteTTL)); err != nil {
+		`INSERT INTO invites (id, org_id, email, name, role, token_hash, invited_by, operator_issued, created_at, expires_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, orgID, email, name, role, th, by, invitedBy == "", now, now.Add(inviteTTL)); err != nil {
 		return "", fmt.Errorf("creating invite: %w", err)
 	}
 	return id, nil
@@ -88,9 +89,16 @@ func (a *Auth) handleInviteCreate(w http.ResponseWriter, r *http.Request, p *pri
 		httpx.Error(w, http.StatusBadRequest, "invalid_request", "role must be admin or member")
 		return
 	}
+	if req.Role == "admin" && act.Role != "owner" {
+		httpx.Error(w, http.StatusForbidden, "forbidden", "only owners can invite admins")
+		return
+	}
 	name := cleanName(req.Name)
 	ctx := r.Context()
-	token, hash := newToken()
+	var token, hash string
+	if !a.emailEnabled {
+		token, hash = newToken()
+	}
 	var (
 		id      string
 		orgName string
@@ -107,28 +115,26 @@ func (a *Auth) handleInviteCreate(w http.ResponseWriter, r *http.Request, p *pri
 		}
 		var err error
 		id, err = a.insertInviteID(ctx, tx, act.OrgID, email, name, req.Role, hash, p.userID)
+		if err != nil || !a.emailEnabled {
+			return err
+		}
+		msg, err := InviteMail(a.baseURL, id, orgName, req.Role, mail.Address{Name: name, Email: email}, a.now().Add(inviteTTL))
+		if err != nil {
+			return err
+		}
+		_, err = mail.Enqueue(ctx, tx, msg)
 		return err
 	})
 	if err != nil {
 		a.internalError(w, r, "creating invite", err)
 		return
 	}
-	link := a.baseURL + "/auth/invite?token=" + token
 	res := map[string]any{
 		"member": memberJSON{ID: id, Name: name, Email: email, Role: req.Role, Status: "invited", JoinedAt: a.now()},
 	}
-	if a.mailer != nil {
-		a.sendAsync(func(ctx context.Context) error {
-			if im, ok := a.mailer.(InviteMailer); ok {
-				return im.SendInvite(ctx, email, orgName, link)
-			}
-			return a.mailer.SendSignInLink(ctx, email, link)
-		})
-		res["emailed"] = true
-	} else {
-		// No mail configured: the admin passes the link on themselves.
-		res["emailed"] = false
-		res["invite_url"] = link
+	res["emailed"] = a.emailEnabled
+	if !a.emailEnabled {
+		res["invite_url"] = a.baseURL + "/auth/invite?token=" + token
 	}
 	httpx.JSON(w, http.StatusCreated, res)
 }
@@ -189,10 +195,14 @@ func (a *Auth) handleInviteRevoke(w http.ResponseWriter, r *http.Request, _ *pri
 }
 
 // acceptInvite adds the membership and marks the invite used, once.
-func (a *Auth) acceptInvite(ctx context.Context, tx *store.Tx, inviteID, orgID, role, userID string) error {
-	res, err := tx.ExecContext(ctx,
-		`UPDATE invites SET accepted_at = ?, accepted_by = ? WHERE id = ? AND accepted_at IS NULL AND revoked_at IS NULL`,
-		a.now(), userID, inviteID)
+func (a *Auth) acceptInvite(ctx context.Context, tx *store.Tx, inviteID, orgID, role, userID, tokenHash string) error {
+	query := `UPDATE invites SET accepted_at = ?, accepted_by = ? WHERE id = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at>? AND ` + inviteAuthority
+	args := []any{a.now(), userID, inviteID, a.now()}
+	if tokenHash != "" {
+		query += " AND token_hash=?"
+		args = append(args, tokenHash)
+	}
+	res, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("accepting invite: %w", err)
 	}
@@ -206,7 +216,7 @@ func (a *Auth) acceptInvite(ctx context.Context, tx *store.Tx, inviteID, orgID, 
 func (a *Auth) acceptInvitesForEmail(ctx context.Context, tx *store.Tx, email, userID string) (int, error) {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT id, org_id, role FROM invites WHERE lower(email) = ? AND accepted_at IS NULL
-		 AND revoked_at IS NULL AND expires_at > ? ORDER BY created_at, id`, email, a.now())
+		 AND revoked_at IS NULL AND expires_at > ? AND `+inviteAuthority+` ORDER BY created_at, id`, email, a.now())
 	if err != nil {
 		return 0, fmt.Errorf("finding invites: %w", err)
 	}
@@ -225,18 +235,14 @@ func (a *Auth) acceptInvitesForEmail(ctx context.Context, tx *store.Tx, email, u
 		return 0, fmt.Errorf("finding invites: %w", err)
 	}
 	for _, i := range list {
-		if err := a.acceptInvite(ctx, tx, i.id, i.org, i.role, userID); err != nil {
+		if err := a.acceptInvite(ctx, tx, i.id, i.org, i.role, userID, ""); err != nil {
 			return 0, err
 		}
 	}
 	return len(list), nil
 }
 
-// handleInviteAccept is the link in an invitation email. The link itself proves the invitee
-// controls the address it was sent to. A signed-in user whose verified email matches joins the
-// organisation; without a session, the built-in account with that verified email (or a new
-// one) is signed in and joins. When built-in accounts are off, the invitee signs in with OIDC
-// instead and the invite is matched by verified email there.
+// handleInviteAccept displays the invitation and accepts it on confirmation.
 func (a *Auth) handleInviteAccept(w http.ResponseWriter, r *http.Request) {
 	noReferrer(w)
 	ctx := r.Context()
@@ -246,11 +252,15 @@ func (a *Auth) handleInviteAccept(w http.ResponseWriter, r *http.Request) {
 		fail("invite_invalid")
 		return
 	}
-	var inv struct{ id, org, email, name, role string }
+	var inv struct {
+		id, org, email, name, role, orgName string
+		emailed                             bool
+	}
 	err := a.db.QueryRowContext(ctx,
-		`SELECT id, org_id, email, name, role FROM invites WHERE token_hash = ? AND accepted_at IS NULL
-		 AND revoked_at IS NULL AND expires_at > ?`, hashToken(token), a.now()).
-		Scan(&inv.id, &inv.org, &inv.email, &inv.name, &inv.role)
+		`SELECT id, org_id, email, name, role, emailed, (SELECT name FROM organizations WHERE id=invites.org_id)
+		 FROM invites WHERE token_hash = ? AND accepted_at IS NULL
+		 AND revoked_at IS NULL AND expires_at > ? AND `+inviteAuthority, hashToken(token), a.now()).
+		Scan(&inv.id, &inv.org, &inv.email, &inv.name, &inv.role, &inv.emailed, &inv.orgName)
 	if errors.Is(err, sql.ErrNoRows) {
 		fail("invite_invalid")
 		return
@@ -264,6 +274,21 @@ func (a *Auth) handleInviteAccept(w http.ResponseWriter, r *http.Request) {
 	p, err := a.session(ctx, r)
 	if err != nil {
 		a.internalError(w, r, "reading session", err)
+		return
+	}
+	if r.Method != http.MethodPost {
+		if p == nil && a.builtin {
+			exists, err := accountExists(ctx, a.db, email)
+			if err != nil {
+				a.internalError(w, r, "checking invited account", err)
+				return
+			}
+			if exists {
+				http.Redirect(w, r, "/signin?invite=1", http.StatusSeeOther)
+				return
+			}
+		}
+		confirmPage(w, "Join "+inv.orgName, email)
 		return
 	}
 	if p == nil && !a.builtin {
@@ -290,20 +315,27 @@ func (a *Auth) handleInviteAccept(w http.ResponseWriter, r *http.Request) {
 			}
 			userID = p.userID
 		} else {
-			id, err := builtinUserByEmail(ctx, tx, email)
-			switch {
-			case errors.Is(err, store.ErrNotFound):
-				if id, err = a.createUser(ctx, tx, inv.name, email, true, BuiltinIssuer, ""); err != nil {
-					return err
-				}
-			case err != nil:
+			if err := lockUserEmails(ctx, tx); err != nil {
 				return err
 			}
-			userID = id
+			exists, err := accountExists(ctx, tx, email)
+			if err != nil {
+				return err
+			}
+			if exists {
+				return errSignInRequired
+			}
+			userID, err = a.createUser(ctx, tx, inv.name, email, inv.emailed, BuiltinIssuer, "")
+			if err != nil {
+				return err
+			}
 		}
-		return a.acceptInvite(ctx, tx, inv.id, inv.org, inv.role, userID)
+		return a.acceptInvite(ctx, tx, inv.id, inv.org, inv.role, userID, hashToken(token))
 	})
 	switch {
+	case errors.Is(err, errSignInRequired):
+		http.Redirect(w, r, "/signin?invite=1", http.StatusSeeOther)
+		return
 	case errors.Is(err, errWrongAccount):
 		fail("invite_other_account")
 		return
@@ -325,3 +357,11 @@ func (a *Auth) handleInviteAccept(w http.ResponseWriter, r *http.Request) {
 }
 
 var errWrongAccount = errors.New("signed in as a different account")
+
+var errSignInRequired = errors.New("existing account requires sign-in")
+
+func accountExists(ctx context.Context, q store.Querier, email string) (bool, error) {
+	var exists bool
+	err := q.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM users WHERE lower(email)=?)", email).Scan(&exists)
+	return exists, err
+}

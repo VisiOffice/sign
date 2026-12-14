@@ -18,7 +18,7 @@ const mailTimeout = time.Minute
 // the email all happen in the background, so neither the answer nor its timing tells an
 // enumerating caller anything. Requests are rate limited per address and per client IP.
 func (a *Auth) handleEmailLink(w http.ResponseWriter, r *http.Request) {
-	if !a.builtin || a.mailer == nil {
+	if !a.builtin || !a.emailEnabled {
 		httpx.Error(w, http.StatusNotFound, "feature_disabled", "emailed sign-in links are not enabled")
 		return
 	}
@@ -47,11 +47,7 @@ func (a *Auth) handleEmailLink(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		link, err := a.newSignInLink(ctx, a.db, userID, emailLinkTTL)
-		if err != nil {
-			return err
-		}
-		return a.mailer.SendSignInLink(ctx, email, link)
+		return a.queueSignInLink(ctx, userID, email)
 	})
 	httpx.JSON(w, http.StatusOK, map[string]bool{"sent": true})
 }
@@ -70,8 +66,7 @@ func (a *Auth) sendAsync(fn func(ctx context.Context) error) {
 	}()
 }
 
-// handleLink signs in with a single-use link (emailed, or printed by `visisign user`), then
-// redirects to / so the token leaves the address bar. The response sends no Referer.
+// handleLink previews an emailed or CLI sign-in link and consumes it on confirmation.
 func (a *Auth) handleLink(w http.ResponseWriter, r *http.Request) {
 	noReferrer(w)
 	ctx := r.Context()
@@ -80,9 +75,24 @@ func (a *Auth) handleLink(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/signin?error=link_invalid", http.StatusSeeOther)
 		return
 	}
+	if r.Method != http.MethodPost {
+		var account string
+		err := a.db.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(u.email,''),NULLIF(u.display_name,''),u.id) FROM sign_in_links l
+			JOIN users u ON u.id=l.user_id WHERE l.token_hash=? AND l.used_at IS NULL AND l.expires_at>? AND u.disabled_at IS NULL`, hashToken(token), a.now()).Scan(&account)
+		if isNoRows(err) {
+			http.Redirect(w, r, "/signin?error=link_invalid", http.StatusSeeOther)
+			return
+		}
+		if err != nil {
+			a.internalError(w, r, "reading sign-in link", err)
+			return
+		}
+		confirmPage(w, "Sign in to VisiSign", account)
+		return
+	}
 	var userID string
 	err := a.db.QueryRowContext(ctx,
-		`UPDATE sign_in_links SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?
+		`UPDATE sign_in_links SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?
 		 AND user_id IN (SELECT id FROM users WHERE disabled_at IS NULL)
 		 RETURNING user_id`, a.now(), hashToken(token), a.now()).Scan(&userID)
 	if err != nil || userID == "" {

@@ -96,9 +96,10 @@ type fakeProvider struct {
 	tokenStatus     int                                // non-zero: token endpoint fails with this status
 
 	// Observations.
-	codes       map[string]authRequest
-	jwksFetches int
-	authUsed    string // "basic" or "post"
+	codes           map[string]authRequest
+	jwksFetches     int
+	jwksUnavailable bool
+	authUsed        string // "basic" or "post"
 }
 
 func newFakeProvider(t *testing.T, clk *clock) *fakeProvider {
@@ -155,6 +156,10 @@ func (f *fakeProvider) jwks(w http.ResponseWriter, _ *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.jwksFetches++
+	if f.jwksUnavailable {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 	var set jose.JSONWebKeySet
 	for _, k := range f.published {
 		set.Keys = append(set.Keys, k.public())

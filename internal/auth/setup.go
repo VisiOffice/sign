@@ -17,42 +17,53 @@ var (
 )
 
 // setupRequired reports whether this is a fresh install: no users and no organisations.
-func (a *Auth) setupRequired(ctx context.Context) (bool, error) {
-	var n int
-	err := a.db.QueryRowContext(ctx,
-		"SELECT (SELECT COUNT(*) FROM users) + (SELECT COUNT(*) FROM organizations)").Scan(&n)
+func setupRequired(ctx context.Context, q store.Querier) (bool, error) {
+	var fresh bool
+	err := q.QueryRowContext(ctx,
+		"SELECT NOT EXISTS (SELECT 1 FROM users) AND NOT EXISTS (SELECT 1 FROM organizations)").Scan(&fresh)
 	if err != nil {
-		return false, fmt.Errorf("counting users: %w", err)
+		return false, fmt.Errorf("checking setup state: %w", err)
 	}
-	return n == 0, nil
+	return fresh, nil
 }
 
-// Start runs at server startup. On a fresh install (no users) it replaces any earlier setup
-// token with a new one-time token, valid for 24 hours, and logs the setup URL.
+// Start tells the operator how to bootstrap a fresh install.
 func (a *Auth) Start(ctx context.Context) error {
-	fresh, err := a.setupRequired(ctx)
-	if err != nil || !fresh {
-		return err
+	fresh, err := setupRequired(ctx, a.db)
+	if err == nil && fresh {
+		a.log.InfoContext(ctx, "first-run setup pending: run visisign setup-link to create the first admin account")
 	}
+	return err
+}
+
+// SetupLink replaces the pending setup link and returns it to the operator.
+func (a *Auth) SetupLink(ctx context.Context) (string, error) {
 	token, hash := newToken()
 	now := a.now()
-	err = a.db.InTx(ctx, func(tx *store.Tx) error {
+	err := a.db.InTx(ctx, func(tx *store.Tx) error {
+		if tx.Dialect() == store.Postgres {
+			if _, err := tx.ExecContext(ctx, "LOCK TABLE setup_tokens IN EXCLUSIVE MODE"); err != nil {
+				return err
+			}
+		}
+		fresh, err := setupRequired(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !fresh {
+			return errSetupDone
+		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM setup_tokens"); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx,
+		_, err = tx.ExecContext(ctx,
 			"INSERT INTO setup_tokens (id, created_at, expires_at) VALUES (?, ?, ?)", hash, now, now.Add(setupTTL))
 		return err
 	})
 	if err != nil {
-		return fmt.Errorf("creating setup token: %w", err)
+		return "", fmt.Errorf("creating setup token: %w", err)
 	}
-	// This is the one place a token is ever logged. On a fresh install nobody can sign in yet,
-	// and the operator, who reads the server log, needs this link to create the first admin.
-	// The token is single use, expires in 24 hours and stops working once setup is done.
-	a.log.InfoContext(ctx, "first-run setup: open this link to create the first admin account (valid 24h, single use)",
-		"url", a.baseURL+"/setup?token="+url.QueryEscape(token))
-	return nil
+	return a.baseURL + "/setup?token=" + url.QueryEscape(token), nil
 }
 
 type setupRequest struct {
@@ -88,12 +99,11 @@ func (a *Auth) handleSetup(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var userID, orgID string
 	err := a.db.InTx(ctx, func(tx *store.Tx) error {
-		var n int
-		if err := tx.QueryRowContext(ctx,
-			"SELECT (SELECT COUNT(*) FROM users) + (SELECT COUNT(*) FROM organizations)").Scan(&n); err != nil {
+		fresh, err := setupRequired(ctx, tx)
+		if err != nil {
 			return err
 		}
-		if n > 0 {
+		if !fresh {
 			return errSetupDone
 		}
 		if !validToken(req.Token) {
@@ -112,7 +122,8 @@ func (a *Auth) handleSetup(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if !a.builtin {
-			return a.insertInvite(ctx, tx, orgID, email, name, "owner", "", "")
+			_, err := a.insertInviteID(ctx, tx, orgID, email, name, "owner", "", "")
+			return err
 		}
 		// The operator typed this address on the setup page of their own install: treat it as
 		// verified so emailed sign-in links work for them.

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/VisiOffice/sign/internal/httpx"
+	"github.com/VisiOffice/sign/internal/jobs"
 	"github.com/VisiOffice/sign/internal/mail"
 	"github.com/VisiOffice/sign/internal/store"
 	"github.com/VisiOffice/sign/internal/store/storetest"
@@ -172,4 +173,43 @@ func testSchedulePurge(t *testing.T, db *store.DB) {
 	if n := count(); n != 2 {
 		t.Fatalf("%d pending purge jobs after re-scheduling, want 2", n)
 	}
+}
+
+func TestScheduledChallengeCleanup(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		ctx := t.Context()
+		now := store.Now()
+		for i, expires := range []time.Time{now.Add(-time.Minute), now.Add(time.Hour)} {
+			id := strings.Repeat(string(rune('a'+i)), 64)
+			if _, err := db.ExecContext(ctx, "INSERT INTO webauthn_challenges (id,kind,data,created_at,expires_at) VALUES (?,'login','{}',?,?)", id, now, expires); err != nil {
+				t.Fatal(err)
+			}
+		}
+		q := jobs.New(db, jobs.Options{PollInterval: 10 * time.Millisecond})
+		if err := RegisterMail(q, db, mail.NewOutbox(db, mail.NewMemoryTransport(), mail.OutboxOptions{})); err != nil {
+			t.Fatal(err)
+		}
+		if err := SchedulePurge(ctx, db, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		defer q.Stop(ctx)
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			var n int
+			if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM jobs WHERE kind=? AND done_at IS NOT NULL", mail.JobKindPurge).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if n > 0 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		var total, live int
+		if err := db.QueryRowContext(ctx, "SELECT COUNT(*), COUNT(CASE WHEN expires_at > ? THEN 1 END) FROM webauthn_challenges", now).Scan(&total, &live); err != nil || total != 1 || live != 1 {
+			t.Fatalf("remaining challenges %d, live %d, err %v", total, live, err)
+		}
+	})
 }

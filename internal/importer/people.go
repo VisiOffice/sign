@@ -2,11 +2,8 @@ package importer
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/VisiOffice/sign/internal/auth"
@@ -93,22 +90,19 @@ func (p *plan) invite(g *group, u *user, role, pair string) {
 		"user "+u.ID+": destination already has a pending invitation in this organization", g.id, u.Email, p.now)
 	id := store.NewID()
 	expires := p.now.Add(7 * 24 * time.Hour)
-	var hash any
+	g.insert("INSERT INTO invites(id,org_id,email,name,role,operator_issued,created_at,expires_at) VALUES(?,?,?,?,?,TRUE,?,?)", id, g.id, u.Email, u.Name, role, p.now, expires)
 	if p.opts.InviteBaseURL != "" {
-		var entropy [32]byte
-		rand.Read(entropy[:])
-		token := base64.RawURLEncoding.EncodeToString(entropy[:])
-		hash = digest([]byte(token))
-		msg, err := mail.Invite(mail.InviteData{To: mail.Address{Email: u.Email, Name: u.Name}, Branding: mail.Branding{OrganizationName: g.org.Name},
-			Role: role, AcceptURL: strings.TrimRight(p.opts.InviteBaseURL, "/") + "/auth/invite?token=" + token, ExpiresAt: expires})
+		msg, err := auth.InviteMail(p.opts.InviteBaseURL, id, g.org.Name, role, mail.Address{Name: u.Name, Email: u.Email}, expires)
 		if err != nil {
 			p.problems.add("user %s: unable to build invitation email", u.ID)
 			return
 		}
-		g.rows = append(g.rows, func(ctx context.Context, tx *store.Tx) error { _, err := mail.Enqueue(ctx, tx, msg); return err })
+		g.rows = append(g.rows, func(ctx context.Context, tx *store.Tx) error {
+			_, err := mail.Enqueue(ctx, tx, msg)
+			return err
+		})
 		g.counts["invite_email"]++
 	}
-	g.insert("INSERT INTO invites(id,org_id,email,name,role,token_hash,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?)", id, g.id, u.Email, u.Name, role, hash, p.now, expires)
 	p.remember(g, "invite", pair, g.org.ID, id)
 }
 

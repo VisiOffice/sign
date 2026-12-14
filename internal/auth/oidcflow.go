@@ -92,16 +92,35 @@ func (a *Auth) signInOIDC(ctx context.Context, id *oidc.Identity) (string, error
 	}
 	var userID string
 	err := a.db.InTx(ctx, func(tx *store.Tx) error {
-		var disabled bool
-		err := tx.QueryRowContext(ctx, `SELECT u.id, u.disabled_at IS NOT NULL FROM identities i
+		var disabled, storedVerified bool
+		var storedEmail string
+		err := tx.QueryRowContext(ctx, `SELECT u.id, u.disabled_at IS NOT NULL, COALESCE(u.email, ''), u.email_verified FROM identities i
 			JOIN users u ON u.id = i.user_id WHERE i.issuer = ? AND i.subject = ?`, id.Issuer, id.Subject).
-			Scan(&userID, &disabled)
+			Scan(&userID, &disabled, &storedEmail, &storedVerified)
 		switch {
 		case err == nil:
 			if disabled {
 				return errUserDisabled
 			}
 			if email != "" {
+				if email != storedEmail || !storedVerified {
+					if err := lockUserEmails(ctx, tx); err != nil {
+						return err
+					}
+					res, err := tx.ExecContext(ctx, `UPDATE users SET email=?,email_verified=TRUE WHERE id=?
+						AND NOT EXISTS (SELECT 1 FROM users WHERE lower(email)=? AND id<>?)`, email, userID, email, userID)
+					if err != nil {
+						return err
+					}
+					changed, err := res.RowsAffected()
+					if err != nil {
+						return err
+					}
+					if changed == 0 {
+						a.log.WarnContext(ctx, "auth: verified OIDC email already belongs to another account", "user_id", userID)
+						return nil
+					}
+				}
 				_, err = a.acceptInvitesForEmail(ctx, tx, email, userID)
 			}
 			return err
@@ -112,7 +131,7 @@ func (a *Auth) signInOIDC(ctx context.Context, id *oidc.Identity) (string, error
 		pending := 0
 		if email != "" {
 			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM invites WHERE lower(email) = ?
-				AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?`, email, a.now()).Scan(&pending); err != nil {
+				AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ? AND `+inviteAuthority, email, a.now()).Scan(&pending); err != nil {
 				return fmt.Errorf("finding invites: %w", err)
 			}
 		}

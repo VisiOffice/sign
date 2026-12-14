@@ -99,10 +99,15 @@ func serve(ctx context.Context, args []string, stderr io.Writer, environ []strin
 	if err := finisher.Register(queue); err != nil {
 		return err
 	}
-	// Signing-link and signer download emails sit in the outbox with a delivery reference only;
-	// the token is minted as the message is handed to the transport, so no usable link is ever
-	// stored.
-	outbox := mail.NewOutbox(db, finisher.DeliveryTransport(signer.DeliveryTransport(transport)), mail.OutboxOptions{Blobs: files, DefaultFrom: from, Logger: logger})
+	authOpts := auth.Options{Logger: logger, EmailEnabled: smtpOn}
+	a, err := auth.New(ctx, cfg, db, authOpts)
+	if err != nil {
+		return err
+	}
+	defer a.Close()
+	// Materialize account, download, and signer links only at delivery.
+	delivery := a.DeliveryTransport(finisher.DeliveryTransport(signer.DeliveryTransport(transport)))
+	outbox := mail.NewOutbox(db, delivery, mail.OutboxOptions{Blobs: files, DefaultFrom: from, Logger: logger})
 	if err := server.RegisterMail(queue, db, outbox); err != nil {
 		return err
 	}
@@ -122,18 +127,6 @@ func serve(ctx context.Context, args []string, stderr io.Writer, environ []strin
 	if err := api.Webhooks().RegisterPruning(ctx, queue, cfg.Webhooks.Retention); err != nil {
 		return err
 	}
-
-	// Emailed sign-in links only make sense when mail really goes out: with the log transport
-	// they are turned off, and invites show their link to the admin instead.
-	authOpts := auth.Options{Logger: logger}
-	if smtpOn {
-		authOpts.Mailer = &server.LinkMailer{DB: db}
-	}
-	a, err := auth.New(ctx, cfg, db, authOpts)
-	if err != nil {
-		return err
-	}
-	defer a.Close()
 
 	handler, err := server.New(server.Deps{
 		Config:    cfg,

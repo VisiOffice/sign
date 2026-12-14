@@ -42,7 +42,7 @@ type meResponse struct {
 }
 
 func (a *Auth) handleOptions(w http.ResponseWriter, r *http.Request) {
-	setup, err := a.setupRequired(r.Context())
+	setup, err := setupRequired(r.Context(), a.db)
 	if err != nil {
 		a.internalError(w, r, "reading setup state", err)
 		return
@@ -54,7 +54,7 @@ func (a *Auth) handleOptions(w http.ResponseWriter, r *http.Request) {
 	options := map[string]any{
 		"setup_required":     setup,
 		"passkey_enabled":    a.wa != nil,
-		"email_link_enabled": a.builtin && a.mailer != nil,
+		"email_link_enabled": a.builtin && a.emailEnabled,
 		"oidc_providers":     []provider{},
 	}
 	if a.oidc != nil {
@@ -197,8 +197,8 @@ func (a *Auth) newSignInLink(ctx context.Context, q store.Querier, userID string
 	token, hash := newToken()
 	now := a.now()
 	if _, err := q.ExecContext(ctx,
-		"INSERT INTO sign_in_links (id, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
-		hash, userID, now, now.Add(ttl)); err != nil {
+		"INSERT INTO sign_in_links (id, token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
+		hash, hash, userID, now, now.Add(ttl)); err != nil {
 		return "", fmt.Errorf("creating sign-in link: %w", err)
 	}
 	return a.baseURL + "/auth/link?token=" + token, nil
@@ -240,4 +240,13 @@ func cleanName(s string) string {
 		s = string([]rune(s)[:200])
 	}
 	return s
+}
+
+// Serialize email conflict checks with user creation. SQLite already serializes writers.
+func lockUserEmails(ctx context.Context, tx *store.Tx) error {
+	if tx.Dialect() == store.Postgres {
+		_, err := tx.ExecContext(ctx, "LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE")
+		return err
+	}
+	return nil
 }

@@ -413,8 +413,7 @@ func initials(name string) string {
 	return out
 }
 
-// checkLogs fails on any error logged and if any token or session id appears in the captured logs. The setup token is
-// logged once by design (the operator's first-run link) and is allowed only in that line.
+// checkLogs fails on any error logged and if any token or session id appears in the captured logs.
 func (f *flow) checkLogs() {
 	f.t.Helper()
 	for _, l := range f.logs.lines(f.t) {
@@ -426,11 +425,6 @@ func (f *flow) checkLogs() {
 		for i, s := range f.secrets {
 			if s == "" {
 				continue
-			}
-			if i == 0 {
-				if msg, _ := l["msg"].(string); strings.HasPrefix(msg, "first-run setup:") {
-					continue
-				}
 			}
 			if strings.Contains(line, s) {
 				f.t.Fatalf("secret %d found in log line %s", i, line)

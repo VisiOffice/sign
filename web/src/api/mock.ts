@@ -106,8 +106,8 @@ class MockStore {
 
   user: User = {
     id: 'usr_claire',
-    issuer: 'https://sign.example.local',
-    subject: 'sub_01j9adminclaire',
+    issuer: 'visisign',
+    subject: 'usr_claire',
     name: 'Claire Bennett',
     email: 'claire@northstar.studio',
     role: 'owner',

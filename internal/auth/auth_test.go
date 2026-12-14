@@ -32,11 +32,11 @@ func TestSetupOnceOnly(t *testing.T) {
 		if err := h.a.Start(ctx); err != nil {
 			t.Fatal(err)
 		}
-		m := setupURLRe.FindStringSubmatch(h.logs.String())
-		if m == nil {
-			t.Fatalf("setup URL not logged: %s", h.logs.String())
+		if setupURLRe.MatchString(h.logs.String()) || !strings.Contains(h.logs.String(), "visisign setup-link") {
+			t.Fatal("startup must give the command without a token")
 		}
-		token := m[1]
+		token := h.setupToken()
+
 		var stored string
 		if err := db.QueryRowContext(ctx, "SELECT id FROM setup_tokens").Scan(&stored); err != nil {
 			t.Fatal(err)
@@ -75,20 +75,10 @@ func TestSetupOnceOnly(t *testing.T) {
 		if opts["setup_required"] != false {
 			t.Fatalf("options after setup: %v", opts)
 		}
-		before := h.logs.String()
-		if err := h.a.Start(ctx); err != nil {
-			t.Fatal(err)
+		if _, err := h.a.SetupLink(ctx); !errors.Is(err, errSetupDone) {
+			t.Fatal("issued setup link after setup")
 		}
-		if setupURLRe.FindAllString(h.logs.String(), -1)[0] != setupURLRe.FindString(before) || len(setupURLRe.FindAllString(h.logs.String(), -1)) != 1 {
-			t.Fatal("a second setup link was logged after setup")
-		}
-		// The setup token is the one token that may be logged; nothing else may leak.
-		h.assertNoLeak(b.session())
-		for _, body := range h.bodies {
-			if strings.Contains(body, token) {
-				t.Fatal("setup token echoed in a response")
-			}
-		}
+		h.assertNoLeak(token, b.session())
 	})
 }
 
@@ -98,17 +88,16 @@ func TestSetupTokenExpires(t *testing.T) {
 		if err := h.a.Start(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		token := setupURLRe.FindStringSubmatch(h.logs.String())[1]
+		token := h.setupToken()
 		h.clock.Advance(setupTTL + time.Second)
 		rec := h.browser().do("POST", "/api/auth/setup", map[string]string{"token": token, "name": "A", "email": "a@example.com"})
 		wantStatus(t, rec, http.StatusForbidden)
 
-		// A restart issues a new link; the old one stays dead.
+		// The operator requests a replacement.
 		if err := h.a.Start(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		all := setupURLRe.FindAllStringSubmatch(h.logs.String(), -1)
-		fresh := all[len(all)-1][1]
+		fresh := h.setupToken()
 		rec = h.browser().do("POST", "/api/auth/setup", map[string]string{"token": token, "name": "A", "email": "a@example.com"})
 		wantStatus(t, rec, http.StatusForbidden)
 		rec = h.browser().do("POST", "/api/auth/setup", map[string]string{"token": fresh, "name": "A", "email": "a@example.com"})
@@ -122,7 +111,7 @@ func TestOIDCOnlySetupMakesOwnerInvite(t *testing.T) {
 		if err := h.a.Start(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		token := setupURLRe.FindStringSubmatch(h.logs.String())[1]
+		token := h.setupToken()
 		b := h.browser()
 		rec := b.do("POST", "/api/auth/setup", map[string]string{"token": token, "name": "Ada", "email": "ada@example.com", "org_name": "Acme"})
 		wantStatus(t, rec, http.StatusOK)
@@ -283,7 +272,7 @@ func TestCookieAttributes(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = u
-		rec := h.browser().do("GET", pathOf(t, link), nil)
+		rec := h.browser().do("POST", pathOf(t, link), nil)
 		var c *http.Cookie
 		for _, x := range rec.Result().Cookies() {
 			if x.Name == name {
@@ -441,6 +430,7 @@ func TestEmailLinks(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		var sent []sentMail
 		t.Run("no enumeration", func(t *testing.T) {
 			known := h.browser().do("POST", "/api/auth/email-link", map[string]string{"email": "Known@Example.com"})
 			unknown := h.browser().do("POST", "/api/auth/email-link", map[string]string{"email": "nobody@example.com"})
@@ -450,16 +440,23 @@ func TestEmailLinks(t *testing.T) {
 				t.Fatalf("responses differ: %q vs %q", known.Body, unknown.Body)
 			}
 			h.a.Close()
-			sent := h.mailer.all()
+			sent = append(sent, h.deliverQueued()...)
 			if len(sent) != 1 || sent[0].to != "known@example.com" || !strings.HasPrefix(sent[0].url, testBase+"/auth/link?token=") {
 				t.Fatalf("sent %+v", sent)
 			}
 		})
 
 		t.Run("single use", func(t *testing.T) {
-			link := h.mailer.all()[0].url
+			link := sent[0].url
 			b := h.browser()
 			rec := b.do("GET", pathOf(t, link), nil)
+			wantStatus(t, rec, http.StatusOK)
+			if b.session() != "" || !strings.Contains(rec.Body.String(), "known@example.com") || !strings.Contains(rec.Body.String(), "Continue") {
+				t.Fatal("GET did not show account confirmation")
+			}
+			wantStatus(t, b.do("POST", pathOf(t, link), nil, "Origin", ""), 403)
+			wantStatus(t, b.do("POST", pathOf(t, link), nil, "Origin", "https://other.example"), 403)
+			rec = b.do("POST", pathOf(t, link), nil)
 			if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" || b.session() == "" {
 				t.Fatalf("first use: %d %q", rec.Code, rec.Header().Get("Location"))
 			}
@@ -472,7 +469,7 @@ func TestEmailLinks(t *testing.T) {
 				t.Fatalf("second use: %d %q", rec.Code, rec.Header().Get("Location"))
 			}
 			var stored string
-			if err := db.QueryRowContext(ctx, "SELECT id FROM sign_in_links WHERE id = ?", hashToken(tokenFrom(t, link))).Scan(&stored); err != nil {
+			if err := db.QueryRowContext(ctx, "SELECT token_hash FROM sign_in_links WHERE token_hash = ?", hashToken(tokenFrom(t, link))).Scan(&stored); err != nil {
 				t.Fatalf("link not stored by hash: %v", err)
 			}
 		})
@@ -481,7 +478,7 @@ func TestEmailLinks(t *testing.T) {
 			h.clock.Advance(16 * time.Minute) // new rate-limit window too
 			wantStatus(t, h.browser().do("POST", "/api/auth/email-link", map[string]string{"email": "known@example.com"}), http.StatusOK)
 			h.a.Close()
-			sent := h.mailer.all()
+			sent = append(sent, h.deliverQueued()...)
 			link := sent[len(sent)-1].url
 			h.clock.Advance(emailLinkTTL + time.Second)
 			b := h.browser()
@@ -517,7 +514,7 @@ func TestEmailLinks(t *testing.T) {
 
 		h.a.Close()
 		var secrets []string
-		for _, m := range h.mailer.all() {
+		for _, m := range sent {
 			secrets = append(secrets, tokenFrom(t, m.url))
 		}
 		h.assertNoLeak(secrets...)
@@ -649,7 +646,11 @@ func TestInvites(t *testing.T) {
 
 		// Dan accepts without an account: a built-in account is created and signed in.
 		dan := h.browser()
-		rec = dan.do("GET", pathOf(t, res.InviteURL), nil)
+		wantStatus(t, dan.do("GET", pathOf(t, res.InviteURL), nil), 200)
+		if dan.session() != "" {
+			t.Fatal("GET started a session")
+		}
+		rec = dan.do("POST", pathOf(t, res.InviteURL), nil)
 		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" || dan.session() == "" {
 			t.Fatalf("accept: %d %q", rec.Code, rec.Header().Get("Location"))
 		}
@@ -657,6 +658,10 @@ func TestInvites(t *testing.T) {
 			t.Fatal("invite response without no-referrer")
 		}
 		act := decode[map[string]string](t, dan.do("GET", "/api/protected", nil))
+		info, err := h.a.userInfo(ctx, act["user_id"])
+		if err != nil || info.EmailVerified {
+			t.Fatal("manual invite verified an email", err)
+		}
 		if act["role"] != "member" {
 			t.Fatalf("dan actor %v", act)
 		}
@@ -691,7 +696,7 @@ func TestInvites(t *testing.T) {
 		frank := decode[struct {
 			InviteURL string `json:"invite_url"`
 		}](t, rec)
-		rec = dan.do("GET", pathOf(t, frank.InviteURL), nil)
+		rec = dan.do("POST", pathOf(t, frank.InviteURL), nil)
 		if rec.Header().Get("Location") != "/signin?error=invite_other_account" {
 			t.Fatalf("other account: %q", rec.Header().Get("Location"))
 		}

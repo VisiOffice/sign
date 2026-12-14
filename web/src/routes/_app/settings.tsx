@@ -308,35 +308,37 @@ function SettingsPage() {
                 </form>
               </Card>
 
-              <Card className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-sm font-semibold">Passkeys</h2>
-                    <Badge tone={user.has_passkey ? 'success' : 'neutral'}>
-                      {user.has_passkey ? 'Configured' : 'Not set up'}
-                    </Badge>
+              {user.issuer === 'visisign' && (
+                <Card className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-sm font-semibold">Passkeys</h2>
+                      <Badge tone={user.has_passkey ? 'success' : 'neutral'}>
+                        {user.has_passkey ? 'Configured' : 'Not set up'}
+                      </Badge>
+                    </div>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      Sign in securely without passwords using your device biometrics or a security key.
+                    </p>
                   </div>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Sign in securely without passwords using your device biometrics or a security key.
-                  </p>
-                </div>
-                {canAddPasskey ? (
-                  <Button
-                    variant="secondary"
-                    loading={passkeyMutation.isPending}
-                    onClick={() => passkeyMutation.mutate()}
-                  >
-                    <KeyRound className="h-4 w-4" />
-                    Add passkey
-                  </Button>
-                ) : (
-                  <p className="text-xs text-[var(--text-muted)] sm:max-w-[12rem] sm:text-right">
-                    {optionsQuery.data && !optionsQuery.data.passkey_enabled
-                      ? 'Passkeys are not enabled on this server.'
-                      : 'This browser does not support passkeys.'}
-                  </p>
-                )}
-              </Card>
+                  {canAddPasskey ? (
+                    <Button
+                      variant="secondary"
+                      loading={passkeyMutation.isPending}
+                      onClick={() => passkeyMutation.mutate()}
+                    >
+                      <KeyRound className="h-4 w-4" />
+                      Add passkey
+                    </Button>
+                  ) : (
+                    <p className="text-xs text-[var(--text-muted)] sm:max-w-[12rem] sm:text-right">
+                      {optionsQuery.data && !optionsQuery.data.passkey_enabled
+                        ? 'Passkeys are not enabled on this server.'
+                        : 'This browser does not support passkeys.'}
+                    </p>
+                  )}
+                </Card>
+              )}
             </>
           )}
 
@@ -608,7 +610,7 @@ function SettingsPage() {
                   )}
                 </Card>
               )}
-              {canManage && <InvitesPanel />}
+              {canManage && <InvitesPanel isOwner={isOwner} />}
             </>
           )}
 

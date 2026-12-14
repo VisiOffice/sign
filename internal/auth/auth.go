@@ -38,22 +38,10 @@ const (
 	touchEvery   = time.Minute // last_seen_at is written at most this often
 )
 
-// LinkMailer sends emailed sign-in links. url carries a one-time token: implementations must
-// not log it.
-type LinkMailer interface {
-	SendSignInLink(ctx context.Context, toEmail, url string) error
-}
-
-// InviteMailer is optionally implemented by a LinkMailer to send invitations with their own
-// wording. Without it, invitations go out through SendSignInLink.
-type InviteMailer interface {
-	SendInvite(ctx context.Context, toEmail, orgName, url string) error
-}
-
 // Options are the parts of Auth that do not come from settings.
 type Options struct {
-	// Mailer sends emailed sign-in links and invitations. Nil turns emailed links off.
-	Mailer LinkMailer
+	// EmailEnabled queues account mail for delivery through the outbox.
+	EmailEnabled bool
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
 	// Now is the clock; default time.Now. Tests inject one.
@@ -64,10 +52,10 @@ type Options struct {
 
 // Auth signs people in and keeps their sessions. Create it with New.
 type Auth struct {
-	db     *store.DB
-	log    *slog.Logger
-	mailer LinkMailer
-	clock  func() time.Time
+	db           *store.DB
+	log          *slog.Logger
+	emailEnabled bool
+	clock        func() time.Time
 
 	baseURL  string // without trailing slash
 	origin   string // scheme://host[:port]
@@ -104,18 +92,18 @@ func New(ctx context.Context, cfg *config.Config, db *store.DB, opts Options) (*
 		return nil, errors.New("auth: base_url must be https (http only for localhost or 127.0.0.1)")
 	}
 	a := &Auth{
-		db:         db,
-		log:        opts.Logger,
-		mailer:     opts.Mailer,
-		baseURL:    u.Scheme + "://" + u.Host,
-		origin:     u.Scheme + "://" + u.Host,
-		secure:     u.Scheme == "https",
-		idle:       cfg.Session.Idle,
-		absolute:   cfg.Session.Absolute,
-		builtin:    cfg.Auth.Builtin,
-		oidcOpen:   cfg.Auth.OIDC.NewUsers == "open",
-		emailLimit: newLimiter(3, 15*time.Minute),
-		ipLimit:    newLimiter(30, 15*time.Minute),
+		db:           db,
+		log:          opts.Logger,
+		emailEnabled: opts.EmailEnabled,
+		baseURL:      u.Scheme + "://" + u.Host,
+		origin:       u.Scheme + "://" + u.Host,
+		secure:       u.Scheme == "https",
+		idle:         cfg.Session.Idle,
+		absolute:     cfg.Session.Absolute,
+		builtin:      cfg.Auth.Builtin,
+		oidcOpen:     cfg.Auth.OIDC.NewUsers == "open",
+		emailLimit:   newLimiter(3, 15*time.Minute),
+		ipLimit:      newLimiter(30, 15*time.Minute),
 	}
 	if a.log == nil {
 		a.log = slog.Default()
@@ -222,6 +210,7 @@ func (a *Auth) Routes(mux *http.ServeMux) {
 
 	h("POST /api/auth/email-link", a.handleEmailLink)
 	h("GET /auth/link", a.handleLink)
+	mux.HandleFunc("POST /auth/link", a.confirmPost(a.handleLink))
 
 	h("GET /auth/oidc/start", a.handleOIDCStart)
 	h("GET /api/auth/oidc/{provider}/start", a.handleOIDCStart)
@@ -233,6 +222,7 @@ func (a *Auth) Routes(mux *http.ServeMux) {
 	authed("GET /api/settings/invites", a.handleInviteList)
 	authed("DELETE /api/settings/invites/{id}", a.handleInviteRevoke)
 	h("GET /auth/invite", a.handleInviteAccept)
+	mux.HandleFunc("POST /auth/invite", a.confirmPost(a.handleInviteAccept))
 }
 
 // newToken returns a 256-bit random token (base64url, 43 characters) and its hex SHA-256.

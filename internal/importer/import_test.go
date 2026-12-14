@@ -28,6 +28,7 @@ import (
 	"github.com/VisiOffice/sign/internal/blob"
 	"github.com/VisiOffice/sign/internal/config"
 	"github.com/VisiOffice/sign/internal/finalize"
+	"github.com/VisiOffice/sign/internal/mail"
 	"github.com/VisiOffice/sign/internal/markdown"
 	"github.com/VisiOffice/sign/internal/store"
 	"github.com/VisiOffice/sign/internal/store/storetest"
@@ -230,10 +231,10 @@ func TestImport(t *testing.T) {
 		if scalar[string](t, db, "SELECT subject FROM identities WHERE user_id=? AND issuer='visisign'", user) != user || scalar[int](t, db, "SELECT count(*) FROM memberships WHERE user_id=?", user) != 2 {
 			t.Fatal("built-in identity or memberships")
 		}
-		if scalar[int](t, db, "SELECT count(*) FROM invites WHERE token_hash IS NOT NULL AND role='admin' AND accepted_at IS NULL") != 1 || scalar[int](t, db, "SELECT count(*) FROM mail_outbox") != 1 {
+		if scalar[int](t, db, "SELECT count(*) FROM invites WHERE token_hash IS NULL AND role='admin' AND accepted_at IS NULL") != 1 || scalar[int](t, db, "SELECT count(*) FROM mail_outbox") != 1 {
 			t.Fatal("invite delivery")
 		}
-		// Exercise the email claim through auth's normal HTTP handler, without delivering mail.
+		// Deliver through the account hook, then confirm through the HTTP handler.
 		cfg := config.Default()
 		cfg.BaseURL = opts.InviteBaseURL
 		accounts, err := auth.New(ctx, &cfg, db, auth.Options{})
@@ -244,12 +245,23 @@ func TestImport(t *testing.T) {
 		mux := http.NewServeMux()
 		accounts.Routes(mux)
 		msg := scalar[string](t, db, "SELECT body_text FROM mail_outbox")
-		claim := regexp.MustCompile(`https://sign\.example\.org/auth/invite\?token=[A-Za-z0-9_-]{43}`).FindString(msg)
+		if strings.Contains(msg, "?token=") {
+			t.Fatal("stored invite contains bearer")
+		}
+		transport := mail.NewMemoryTransport()
+		email := scalar[string](t, db, "SELECT to_addr FROM mail_outbox")
+		err = accounts.DeliveryTransport(transport).Send(ctx, mail.Message{Kind: mail.KindInvite, To: mail.Address{Email: email}, Subject: "Invite", Text: msg})
+		if err != nil || transport.Count() != 1 {
+			t.Fatalf("invite delivery failed: %v", err)
+		}
+		claim := regexp.MustCompile(`https://sign\.example\.org/auth/invite\?token=[A-Za-z0-9_-]{43}`).FindString(transport.Sent()[0].Text)
 		if claim == "" {
 			t.Fatal("invite email missing claim link")
 		}
 		accepted := httptest.NewRecorder()
-		mux.ServeHTTP(accepted, httptest.NewRequest("GET", claim, nil))
+		confirm := httptest.NewRequest("POST", claim, nil)
+		confirm.Header.Set("Origin", cfg.BaseURL)
+		mux.ServeHTTP(accepted, confirm)
 		if accepted.Code != http.StatusSeeOther || accepted.Header().Get("Location") != "/" || scalar[int](t, db, "SELECT count(*) FROM invites WHERE accepted_by IS NOT NULL") != 1 {
 			t.Fatal("emailed invite did not grant membership")
 		}

@@ -152,7 +152,7 @@ func TestBackchannelLogout(t *testing.T) {
 			t.Fatal(err)
 		}
 		builtin := h.browser()
-		builtin.do("GET", pathOf(t, link), nil)
+		builtin.do("POST", pathOf(t, link), nil)
 
 		check := func(b *browser, status int) {
 			t.Helper()

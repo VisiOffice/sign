@@ -143,15 +143,15 @@ func newAppOn(t *testing.T, db *store.DB) *app {
 	if err := finisher.Register(queue); err != nil {
 		t.Fatal(err)
 	}
-	outbox := mail.NewOutbox(db, finisher.DeliveryTransport(signer.DeliveryTransport(transport)), mail.OutboxOptions{Blobs: files, Logger: logger})
-	if err := RegisterMail(queue, db, outbox); err != nil {
-		t.Fatal(err)
-	}
-	a, err := auth.New(context.Background(), &cfg, db, auth.Options{Logger: logger, Mailer: &LinkMailer{DB: db}})
+	a, err := auth.New(context.Background(), &cfg, db, auth.Options{Logger: logger, EmailEnabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(a.Close)
+	outbox := mail.NewOutbox(db, a.DeliveryTransport(finisher.DeliveryTransport(signer.DeliveryTransport(transport))), mail.OutboxOptions{Blobs: files, Logger: logger})
+	if err := RegisterMail(queue, db, outbox); err != nil {
+		t.Fatal(err)
+	}
 
 	index := fstest.MapFS{"index.html": {Data: []byte("<!doctype html><html><head><title>VisiSign</title></head></html>")}}
 	spa := web.NewHandler(index)
@@ -292,23 +292,17 @@ func testPDF(t *testing.T) []byte {
 	return out.Bytes()
 }
 
-// setupToken starts auth on the fresh install and reads the setup token from its log line.
 func (a *app) setupToken() string {
 	a.t.Helper()
-	if err := a.auth.Start(context.Background()); err != nil {
+	link, err := a.auth.SetupLink(context.Background())
+	if err != nil {
 		a.t.Fatal(err)
 	}
-	for _, l := range a.logs.lines(a.t) {
-		if msg, _ := l["msg"].(string); strings.HasPrefix(msg, "first-run setup:") {
-			u, err := url.Parse(l["url"].(string))
-			if err != nil {
-				a.t.Fatal(err)
-			}
-			return u.Query().Get("token")
-		}
+	u, err := url.Parse(link)
+	if err != nil {
+		a.t.Fatal(err)
 	}
-	a.t.Fatalf("no setup link logged:\n%s", a.logs.String())
-	return ""
+	return u.Query().Get("token")
 }
 
 func checkSecurityHeaders(t *testing.T, what string, h http.Header, referrer string) {
@@ -510,11 +504,8 @@ func testEndToEnd(t *testing.T, db *store.DB) {
 		t.Fatalf("after sign-out GET /api/envelopes = %d", res.StatusCode)
 	}
 
-	// The setup token was logged once, by design (the operator needs it), and nowhere else.
+	// Setup tokens must stay out of every log line.
 	for _, l := range a.logs.lines(t) {
-		if msg, _ := l["msg"].(string); strings.HasPrefix(msg, "first-run setup:") {
-			continue
-		}
 		b, _ := json.Marshal(l)
 		if strings.Contains(string(b), token) {
 			t.Fatalf("setup token in log line %s", b)

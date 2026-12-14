@@ -137,6 +137,12 @@ func applyMigration(ctx context.Context, conn *sql.Conn, d Dialect, m Migration)
 		_ = tx.Rollback()
 		return fmt.Errorf("migration %s: %w", m.Name, err)
 	}
+	if m.Version == 20 {
+		if err := migrateAccountMail(ctx, tx, d); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("migration %s: converting account mail: %w", m.Name, err)
+		}
+	}
 	if _, err := tx.ExecContext(ctx, Rebind(d, "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)"),
 		m.Version, m.Name, Now()); err != nil {
 		_ = tx.Rollback()

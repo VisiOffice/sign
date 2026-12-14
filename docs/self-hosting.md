@@ -38,8 +38,8 @@ docker run -d --name visisign -p 8080:8080 \
 
 The container runs as an unprivileged user (65532) and keeps everything under the `/data`
 volume (the defaults already put the database at `/data/visisign.db` and files in `/data/files`,
-so the two variables above only make that explicit). Read the setup link from
-`docker logs visisign` (see below). To try it on your own machine, use
+so the two variables above only make that explicit). Get the setup link with
+`docker exec visisign /visisign setup-link` (see below). To try it on your own machine, use
 `-e VISISIGN_BASE_URL=http://localhost:8080` and open that address. Mount a settings file with
 `-v ./visisign.toml:/visisign.toml:ro` (the working directory is `/`), or pass `--config` after
 the image name: `visisign serve --config /etc/visisign.toml`.
@@ -85,21 +85,24 @@ is wrong. Secrets are never logged: the startup line prints every setting with t
 
 ## 3. First run: the setup link
 
-On a fresh install (no users yet) VisiSign logs a one-time setup link:
+On a fresh install, run this command on the server with the same settings as the running instance.
 
+```sh
+visisign setup-link
+# In the container from section 1
+docker exec visisign /visisign setup-link
 ```
-level=INFO msg="first-run setup: open this link to create the first admin account (valid 24h, single use)" url=https://sign.example.com/setup?token=…
-```
 
-Open it, enter your name, email and organisation name, and you are signed in as the owner. You
-are then offered to add a passkey; do, so you can sign in again later. The link works once,
-expires after 24 hours, and a new one is logged at each restart until setup is done.
+The command prints the one-time URL to your terminal. Open it, enter your name, email and
+organisation name, and add a passkey when prompted. The URL expires after 24 hours. Running the
+command again replaces it. Restarting the server preserves the current link. When upgrading
+from a version that logged setup links, run the command to replace any pending bootstrap URL.
 
-This is the only time VisiSign writes a token to its log: on a fresh install nobody can sign in
-yet, and whoever reads the server log is the operator.
-
-Afterwards, owners and admins invite people from **Settings → Members**. With mail configured
-the invitation is emailed; without, the invite link is shown for you to pass on.
+Owners and admins invite people from **Settings → Members**. Only owners can invite another
+admin. With mail configured, VisiSign emails the invitation. Without mail, the inviter gets a
+link to pass on. A new account created with a manually shared link has an unverified address.
+Add a passkey before signing out of that account.
+If you already have an account, sign in and reopen the invitation to confirm.
 
 Locked out? On the server:
 

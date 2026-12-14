@@ -28,8 +28,8 @@ Status: pre-alpha. This describes the target; sections are built phase by phase.
 
 ## Sign-in
 
-- **Built-in accounts (default).** First start prints a one-time setup link to the log; whoever opens
-  it creates the first admin. Sign-in by passkey, or by emailed link when mail is configured; an
+- **Built-in accounts (default).** The operator runs `visisign setup-link` to get a one-time URL
+  for creating the first admin. Sign-in by passkey, or by emailed link when mail is configured; an
   optional password. Admins invite users. `visisign user` subcommands recover locked-out admins.
 - **Any OIDC provider.** Issuer URL, client id, client secret. Code flow with PKCE S256, nonce and
   state; ID token checked against the provider's JWKS. Optional allowed email domains.

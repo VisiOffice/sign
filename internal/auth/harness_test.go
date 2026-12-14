@@ -41,24 +41,6 @@ func (c *testClock) Advance(d time.Duration) {
 
 type sentMail struct{ to, url string }
 
-type fakeMailer struct {
-	mu   sync.Mutex
-	sent []sentMail
-}
-
-func (m *fakeMailer) SendSignInLink(_ context.Context, to, u string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.sent = append(m.sent, sentMail{to, u})
-	return nil
-}
-
-func (m *fakeMailer) all() []sentMail {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]sentMail(nil), m.sent...)
-}
-
 // syncBuffer is a goroutine-safe log sink.
 type syncBuffer struct {
 	mu sync.Mutex
@@ -78,12 +60,12 @@ func (s *syncBuffer) String() string {
 }
 
 type harness struct {
-	t      *testing.T
-	db     *store.DB
-	a      *Auth
-	mux    *http.ServeMux
-	clock  *testClock
-	mailer *fakeMailer
+	t     *testing.T
+	db    *store.DB
+	a     *Auth
+	mux   *http.ServeMux
+	clock *testClock
+
 	logs   *syncBuffer
 	bodies []string // every response body, to check for leaked secrets
 }
@@ -116,10 +98,7 @@ func newHarness(t *testing.T, db *store.DB, o harnessOpts) *harness {
 		Logger:         slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Now:            h.clock.Now,
 	}
-	if !o.noMailer {
-		h.mailer = &fakeMailer{}
-		opts.Mailer = h.mailer
-	}
+	opts.EmailEnabled = !o.noMailer
 	a, err := New(context.Background(), &cfg, db, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -253,7 +232,7 @@ func (h *harness) signedIn(email, name, org string) (*browser, UserInfo) {
 		h.t.Fatal(err)
 	}
 	b := h.browser()
-	rec := b.do("GET", pathOf(h.t, link), nil)
+	rec := b.do("POST", pathOf(h.t, link), nil)
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" || b.session() == "" {
 		h.t.Fatalf("sign-in link: %d %s", rec.Code, rec.Header().Get("Location"))
 	}

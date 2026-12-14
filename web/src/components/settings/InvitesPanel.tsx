@@ -18,7 +18,7 @@ import {
 import { CopyField } from './CopyField'
 
 /** Pending invitations: invite someone, see who has not accepted yet, revoke. */
-export function InvitesPanel() {
+export function InvitesPanel({ isOwner }: { isOwner: boolean }) {
   const queryClient = useQueryClient()
   const { notify } = useToast()
   const [open, setOpen] = useState(false)
@@ -195,7 +195,7 @@ export function InvitesPanel() {
                 onChange={(e) => setRole(e.target.value as InviteRole)}
               >
                 <option value="member">Member</option>
-                <option value="admin">Admin</option>
+                {isOwner && <option value="admin">Admin</option>}
               </Select>
             </div>
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-default)]">

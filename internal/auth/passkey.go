@@ -53,7 +53,9 @@ func (a *Auth) loadWAUser(ctx context.Context, userID string) (*waUser, error) {
 	u := &waUser{id: userID}
 	var email sql.NullString
 	err := a.db.QueryRowContext(ctx,
-		"SELECT display_name, email FROM users WHERE id = ? AND disabled_at IS NULL", userID).Scan(&u.name, &email)
+		`SELECT display_name, email FROM users WHERE id = ? AND disabled_at IS NULL
+		 AND EXISTS (SELECT 1 FROM identities WHERE user_id=users.id AND issuer=?)
+		 AND NOT EXISTS (SELECT 1 FROM identities WHERE user_id=users.id AND issuer<>?)`, userID, BuiltinIssuer, BuiltinIssuer).Scan(&u.name, &email)
 	if err != nil {
 		return nil, fmt.Errorf("reading user: %w", err)
 	}
@@ -157,7 +159,7 @@ func (a *Auth) popChallenge(ctx context.Context, w http.ResponseWriter, r *http.
 }
 
 func (a *Auth) passkeysOff(w http.ResponseWriter) bool {
-	if a.wa == nil {
+	if !a.builtin || a.wa == nil {
 		httpx.Error(w, http.StatusNotFound, "feature_disabled", "passkeys are not enabled")
 		return true
 	}
@@ -170,6 +172,10 @@ func (a *Auth) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Request
 	}
 	ctx := r.Context()
 	u, err := a.loadWAUser(ctx, p.userID)
+	if isNoRows(err) {
+		httpx.Error(w, http.StatusForbidden, "forbidden", "passkeys require a built-in account")
+		return
+	}
 	if err != nil {
 		a.internalError(w, r, "reading user", err)
 		return
@@ -219,6 +225,10 @@ func (a *Auth) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	u, err := a.loadWAUser(ctx, p.userID)
+	if isNoRows(err) {
+		httpx.Error(w, http.StatusForbidden, "forbidden", "passkeys require a built-in account")
+		return
+	}
 	if err != nil {
 		a.internalError(w, r, "reading user", err)
 		return
@@ -261,6 +271,11 @@ func (a *Auth) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Reques
 
 func (a *Auth) handlePasskeyLoginBegin(w http.ResponseWriter, r *http.Request) {
 	if a.passkeysOff(w) {
+		return
+	}
+	if !a.ipLimit.allow("passkey:"+clientIP(r), a.now()) {
+		w.Header().Set("Retry-After", "900")
+		httpx.Error(w, http.StatusTooManyRequests, "rate_limited", "too many requests: try again later")
 		return
 	}
 	assertion, sd, err := a.wa.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationRequired))
