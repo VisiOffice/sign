@@ -18,6 +18,7 @@ import (
 	"github.com/VisiOffice/sign/internal/finalize"
 	"github.com/VisiOffice/sign/internal/httpx"
 	"github.com/VisiOffice/sign/internal/jobs"
+	"github.com/VisiOffice/sign/internal/mcpserver"
 	"github.com/VisiOffice/sign/internal/orgs"
 	"github.com/VisiOffice/sign/internal/signing"
 	"github.com/VisiOffice/sign/internal/store"
@@ -70,7 +71,13 @@ func New(d Deps) (http.Handler, error) {
 		return nil, err
 	}
 
-	r := newRoutes(d)
+	// MCP tools for AI clients.
+	tools, err := mcpserver.New(mcpserver.Deps{Envelopes: d.Envelopes, Templates: d.Templates,
+		Signing: d.Signing, Finalize: d.Finalize, BaseURL: d.Config.BaseURL, Version: Version})
+	if err != nil {
+		return nil, err
+	}
+	r := newRoutes(d, tools)
 	var h http.Handler = r.root
 	h = limitBodies(h)
 	h = securityHeaders(h)
@@ -88,7 +95,7 @@ type routes struct {
 	v1   *http.ServeMux // the public API under /v1/, behind an API key
 }
 
-func newRoutes(d Deps) *routes {
+func newRoutes(d Deps, tools *mcpserver.Server) *routes {
 	r := &routes{root: http.NewServeMux(), app: http.NewServeMux(), v1: http.NewServeMux()}
 
 	// http.ServeMux picks the most specific pattern, which gives this precedence: /up; sign-in,
@@ -117,6 +124,7 @@ func newRoutes(d Deps) *routes {
 	r.v1.HandleFunc("GET /v1/ping", handlePing)
 	r.v1.HandleFunc("/", apiNotFound)
 	r.root.Handle("/v1/", d.APIKeys.RequireAPIKey(r.v1))
+	r.root.Handle("/mcp", d.APIKeys.RequireAPIKey(tools.Handler())) // acts as the API key, never as a person
 
 	r.root.Handle("/", d.Web)
 	return r

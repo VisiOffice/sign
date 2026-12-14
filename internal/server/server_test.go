@@ -557,10 +557,25 @@ func TestPublicAPIKeys(t *testing.T) {
 		t.Fatalf("an API key on the app API = %d, want 401", res.StatusCode)
 	}
 
+	// MCP: the API key is required, and a session cookie is not enough.
+	mcpInit := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`)
+	res, _ = a.do("POST", "/mcp", "application/json", mcpInit, "Accept", "application/json, text/event-stream")
+	if res.StatusCode != 401 {
+		t.Fatalf("POST /mcp without key = %d", res.StatusCode)
+	}
+	res, data = a.do("POST", "/mcp", "application/json", mcpInit, "Accept", "application/json, text/event-stream", "Authorization", "Bearer "+created.Key)
+	if res.StatusCode != 200 || !strings.Contains(string(data), "serverInfo") {
+		t.Fatalf("POST /mcp with key = %d %s", res.StatusCode, data)
+	}
+
 	a.json("DELETE", "/api/api-keys/"+created.APIKey.ID, nil, 204, nil)
 	res, _ = a.do("GET", "/v1/ping", "", nil, "Authorization", "Bearer "+created.Key)
 	if res.StatusCode != 401 {
 		t.Fatalf("revoked key = %d", res.StatusCode)
+	}
+	res, _ = a.do("POST", "/mcp", "application/json", mcpInit, "Accept", "application/json, text/event-stream", "Authorization", "Bearer "+created.Key)
+	if res.StatusCode != 401 {
+		t.Fatalf("revoked key on /mcp = %d", res.StatusCode)
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 const (
 	defaultBodyLimit = 2 << 20
 	uploadBodyLimit  = 32 << 20 // documents are capped at 25 MiB by internal/envelope
+	mcpBodyLimit     = 36 << 20 // a 25 MiB PDF as base64 inside a JSON-RPC message
 )
 
 // apiCSP is the Content-Security-Policy of every response that is not the web app (which sets
@@ -205,6 +206,9 @@ func limitBodies(next http.Handler) http.Handler {
 		limit := int64(defaultBodyLimit)
 		if isUpload(r) {
 			limit = uploadBodyLimit
+		}
+		if r.URL.Path == "/mcp" {
+			limit = mcpBodyLimit
 		}
 		if r.ContentLength > limit {
 			httpx.Error(w, http.StatusRequestEntityTooLarge, "too_large", "request body is too large")
