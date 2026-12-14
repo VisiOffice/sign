@@ -65,7 +65,7 @@ func (a *Auth) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		a.internalError(w, r, "OIDC sign-in", err)
 		return
 	}
-	if err := a.startSession(ctx, w, r, userID); err != nil {
+	if err := a.startSession(ctx, w, r, userID, id); err != nil {
 		a.internalError(w, r, "starting session", err)
 		return
 	}

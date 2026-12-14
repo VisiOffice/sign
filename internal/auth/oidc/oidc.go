@@ -76,6 +76,7 @@ type Config struct {
 type Identity struct {
 	Issuer        string
 	Subject       string
+	SessionID     string // optional sid from the verified ID token
 	Email         string
 	EmailVerified bool
 	Name          string
@@ -248,6 +249,7 @@ func (p *Provider) Callback(w http.ResponseWriter, r *http.Request) (*Identity, 
 	id := &Identity{
 		Issuer:        p.cfg.Issuer,
 		Subject:       claims.Sub,
+		SessionID:     claims.SID,
 		Email:         claims.Email,
 		EmailVerified: bool(claims.EmailVerified),
 		Name:          claims.displayName(),

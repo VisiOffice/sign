@@ -141,7 +141,7 @@ func (a *Auth) handleSetup(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if err := a.startSession(ctx, w, r, userID); err != nil {
+	if err := a.startSession(ctx, w, r, userID, nil); err != nil {
 		a.internalError(w, r, "starting session", err)
 		return
 	}

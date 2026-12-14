@@ -83,6 +83,7 @@ func (p *Provider) exchange(ctx context.Context, meta *metadata, code, verifier 
 type idClaims struct {
 	Iss           string   `json:"iss"`
 	Sub           string   `json:"sub"`
+	SID           string   `json:"sid"`
 	Aud           audience `json:"aud"`
 	Azp           string   `json:"azp"`
 	Exp           *float64 `json:"exp"`
@@ -140,33 +141,32 @@ func (f *flexBool) UnmarshalJSON(b []byte) error {
 
 var allowedAlgs = []jose.SignatureAlgorithm{jose.RS256, jose.ES256}
 
+// verifySignature authenticates a compact token with the configured provider's signing keys.
+func (p *Provider) verifySignature(ctx context.Context, meta *metadata, raw string) ([]byte, jose.Header, error) {
+	jws, err := jose.ParseSignedCompact(raw, allowedAlgs)
+	if err != nil || len(jws.Signatures) != 1 {
+		return nil, jose.Header{}, errors.New("oidc: invalid signed token")
+	}
+	hdr := jws.Signatures[0].Protected
+	keys, err := p.verificationKeys(ctx, meta, hdr.KeyID, jose.SignatureAlgorithm(hdr.Algorithm))
+	if err != nil {
+		return nil, jose.Header{}, err
+	}
+	for _, key := range keys {
+		if payload, err := jws.Verify(key); err == nil {
+			return payload, hdr, nil
+		}
+	}
+	return nil, jose.Header{}, errors.New("oidc: signature does not verify")
+}
+
 // verifyIDToken checks the ID token's signature against the provider's JWKS and its claims
 // (OpenID Connect Core 1.0, section 3.1.3.7).
 func (p *Provider) verifyIDToken(ctx context.Context, meta *metadata, raw, nonce, accessToken string) (*idClaims, error) {
-	// Only RS256 and ES256 parse: "none", HS256 (key confusion) and the rest are refused here.
-	jws, err := jose.ParseSignedCompact(raw, allowedAlgs)
-	if err != nil {
-		return nil, fmt.Errorf("oidc id token: %w", err)
-	}
-	if len(jws.Signatures) != 1 {
-		return nil, errors.New("oidc id token: want exactly one signature")
-	}
-	hdr := jws.Signatures[0].Header
-	alg := jose.SignatureAlgorithm(hdr.Algorithm)
-	keys, err := p.verificationKeys(ctx, meta, hdr.KeyID, alg)
+	payload, _, err := p.verifySignature(ctx, meta, raw)
 	if err != nil {
 		return nil, err
 	}
-	var payload []byte
-	for _, k := range keys {
-		if payload, err = jws.Verify(k); err == nil {
-			break
-		}
-	}
-	if payload == nil {
-		return nil, errors.New("oidc id token: signature does not verify")
-	}
-
 	var c idClaims
 	if err := json.Unmarshal(payload, &c); err != nil {
 		return nil, fmt.Errorf("oidc id token: decoding claims: %w", err)

@@ -89,9 +89,10 @@ type harness struct {
 }
 
 type harnessOpts struct {
-	base     string
-	noMailer bool
-	mutate   func(*config.Config)
+	oidcClient *http.Client
+	base       string
+	noMailer   bool
+	mutate     func(*config.Config)
 }
 
 func newHarness(t *testing.T, db *store.DB, o harnessOpts) *harness {
@@ -111,8 +112,9 @@ func newHarness(t *testing.T, db *store.DB, o harnessOpts) *harness {
 		logs:  &syncBuffer{},
 	}
 	opts := Options{
-		Logger: slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		Now:    h.clock.Now,
+		OIDCHTTPClient: o.oidcClient,
+		Logger:         slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Now:            h.clock.Now,
 	}
 	if !o.noMailer {
 		h.mailer = &fakeMailer{}

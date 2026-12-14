@@ -93,7 +93,7 @@ func (a *Auth) handleLink(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/signin?error=link_invalid", http.StatusSeeOther)
 		return
 	}
-	if err := a.startSession(ctx, w, r, userID); err != nil {
+	if err := a.startSession(ctx, w, r, userID, nil); err != nil {
 		a.internalError(w, r, "starting session", err)
 		return
 	}

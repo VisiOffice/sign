@@ -215,8 +215,17 @@ export VISISIGN_DATABASE_URL='postgres://visisign:…@db.internal:5432/visisign?
 ## 7. Single sign-on (OIDC)
 
 Any OpenID Connect provider works (Keycloak, Authentik, Google Workspace, Microsoft Entra ID,
-Okta, Visi Accounts…). Register VisiSign as a confidential client with the redirect URI
-`<base_url>/auth/oidc/callback`, then:
+Okta, Visi Accounts…). Register VisiSign as its own confidential client at the provider.
+Use your public `base_url` for both registration URLs.
+
+| Provider setting | Value |
+| --- | --- |
+| Redirect URI | `{base_url}/auth/oidc/callback` |
+| Back-channel logout URI (when supported) | `{base_url}/auth/oidc/backchannel-logout` |
+
+Supply the client secret through the `VISISIGN_AUTH_OIDC_CLIENT_SECRET` environment variable.
+Set the issuer and the registered client ID in `visisign.toml`. The hosted VisiSign service uses
+`https://accounts.visioffice.app` as its issuer.
 
 ```toml
 [auth]
@@ -225,7 +234,6 @@ builtin = true              # keep built-in accounts too, or false for SSO only
 [auth.oidc]
 issuer = "https://id.example.com/realms/main"
 client_id = "visisign"
-# client_secret: set VISISIGN_AUTH_OIDC_CLIENT_SECRET
 allowed_domains = ["example.com"]   # optional
 new_users = "invite"                # or "open": anyone the provider admits gets their own organisation
 name = "Example SSO"                # the sign-in button's label
@@ -235,6 +243,15 @@ VisiSign uses the code flow with PKCE, a nonce and state, and checks the ID toke
 provider's keys. Users are identified by the provider's issuer and subject, never by email alone.
 With `new_users = "invite"`, someone the provider admits for the first time gets in only with a
 pending invite to the same verified email.
+
+When OIDC is configured, `GET /api/auth/options` returns the `backchannel_logout_uri` to
+register. The provider must be able to POST to that address. VisiSign accepts signed logout
+tokens with the type `logout+jwt` or `application/logout+jwt`. It rejects replays until
+the token expires. Tokens without `exp` expire 24 hours after `iat`. A logout token with a
+`sid` ends sessions created with that provider session ID. A subject-only token ends all
+OIDC sessions for that issuer and subject. Built-in sign-ins keep their own session lifetimes.
+Provider logout applies to sessions created after upgrading to migration 0012. Earlier
+sessions expire normally and can still be ended by signing out of VisiSign.
 
 With `builtin = false`, the setup link creates the organisation and an owner invite for the email
 you enter; the first SSO sign-in with that verified email becomes the owner.

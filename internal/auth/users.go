@@ -51,16 +51,17 @@ func (a *Auth) handleOptions(w http.ResponseWriter, r *http.Request) {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
-	providers := []provider{}
-	if a.oidc != nil {
-		providers = append(providers, provider{ID: "oidc", Name: a.oidc.DisplayName()})
-	}
-	httpx.JSON(w, http.StatusOK, map[string]any{
+	options := map[string]any{
 		"setup_required":     setup,
 		"passkey_enabled":    a.wa != nil,
 		"email_link_enabled": a.builtin && a.mailer != nil,
-		"oidc_providers":     providers,
-	})
+		"oidc_providers":     []provider{},
+	}
+	if a.oidc != nil {
+		options["oidc_providers"] = []provider{{ID: "oidc", Name: a.oidc.DisplayName()}}
+		options["backchannel_logout_uri"] = a.baseURL + backchannelLogoutPath
+	}
+	httpx.JSON(w, http.StatusOK, options)
 }
 
 func (a *Auth) handleMe(w http.ResponseWriter, r *http.Request, p *principal) {

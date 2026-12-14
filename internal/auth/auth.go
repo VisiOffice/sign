@@ -226,6 +226,8 @@ func (a *Auth) Routes(mux *http.ServeMux) {
 	h("GET /auth/oidc/start", a.handleOIDCStart)
 	h("GET /api/auth/oidc/{provider}/start", a.handleOIDCStart)
 	h("GET /auth/oidc/callback", a.handleOIDCCallback)
+	// The provider authenticates this POST with a signed token, independently of browser cookies.
+	mux.HandleFunc("POST "+backchannelLogoutPath, a.handleBackchannelLogout)
 
 	authed("POST /api/settings/members/invite", a.handleInviteCreate)
 	authed("GET /api/settings/invites", a.handleInviteList)

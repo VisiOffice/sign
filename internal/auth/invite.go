@@ -315,7 +315,7 @@ func (a *Auth) handleInviteAccept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p == nil {
-		if err := a.startSession(ctx, w, r, userID); err != nil {
+		if err := a.startSession(ctx, w, r, userID, nil); err != nil {
 			a.internalError(w, r, "starting session", err)
 			return
 		}

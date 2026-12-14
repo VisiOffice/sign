@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/VisiOffice/sign/internal/actor"
+	"github.com/VisiOffice/sign/internal/auth/oidc"
 	"github.com/VisiOffice/sign/internal/httpx"
 	"github.com/VisiOffice/sign/internal/store"
 )
@@ -57,7 +58,7 @@ func (a *Auth) cookie(name, value string, maxAge time.Duration) *http.Cookie {
 
 // startSession creates a session for userID, sets its cookie and ends any session the
 // request already carried (no session fixation).
-func (a *Auth) startSession(ctx context.Context, w http.ResponseWriter, r *http.Request, userID string) error {
+func (a *Auth) startSession(ctx context.Context, w http.ResponseWriter, r *http.Request, userID string, identity *oidc.Identity) error {
 	if c, err := r.Cookie(a.sessionCookieName()); err == nil && validToken(c.Value) {
 		_, _ = a.db.ExecContext(ctx, "DELETE FROM sessions WHERE id = ?", hashToken(c.Value))
 	}
@@ -67,10 +68,18 @@ func (a *Auth) startSession(ctx context.Context, w http.ResponseWriter, r *http.
 	if len(ua) > 512 {
 		ua = ua[:512]
 	}
+	var issuer, subject, sid *string
+	if identity != nil {
+		issuer, subject = &identity.Issuer, &identity.Subject
+		if identity.SessionID != "" {
+			sid = &identity.SessionID
+		}
+	}
 	if _, err := a.db.ExecContext(ctx,
-		`INSERT INTO sessions (id, user_id, created_at, last_seen_at, expires_at, ip, user_agent)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		id, userID, now, now, now.Add(a.absolute), clientIP(r), ua); err != nil {
+		`INSERT INTO sessions (id, user_id, created_at, last_seen_at, expires_at, ip, user_agent,
+		                       oidc_issuer, oidc_subject, oidc_sid)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, userID, now, now, now.Add(a.absolute), clientIP(r), ua, issuer, subject, sid); err != nil {
 		return fmt.Errorf("creating session: %w", err)
 	}
 	http.SetCookie(w, a.cookie(a.sessionCookieName(), token, a.absolute))
@@ -138,6 +147,7 @@ func (a *Auth) purgeExpired(ctx context.Context) {
 		args []any
 	}{
 		{"DELETE FROM sessions WHERE expires_at <= ? OR last_seen_at < ?", []any{now, now.Add(-a.idle)}},
+		{"DELETE FROM oidc_logout_tokens WHERE expires_at <= ?", []any{now}},
 		{"DELETE FROM webauthn_challenges WHERE expires_at <= ?", []any{now}},
 		{"DELETE FROM sign_in_links WHERE expires_at <= ?", []any{now}},
 	} {

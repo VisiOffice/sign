@@ -322,7 +322,7 @@ func (a *Auth) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request) 
 		a.internalError(w, r, "updating passkey", err)
 		return
 	}
-	if err := a.startSession(ctx, w, r, userID); err != nil {
+	if err := a.startSession(ctx, w, r, userID, nil); err != nil {
 		a.internalError(w, r, "starting session", err)
 		return
 	}
