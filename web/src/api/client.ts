@@ -276,9 +276,12 @@ export const api = {
     return requestJson(`/api/templates?${params}`)
   },
 
-  createTemplate(envelopeId: string, name: string): Promise<{ template: Template }> {
-    if (isMockApi) return mockStore.createTemplate(envelopeId, name)
-    return requestJson('/api/templates', { method: 'POST', body: JSON.stringify({ envelope_id: envelopeId, name }) })
+  createTemplate(file: File, name: string): Promise<{ template: Template }> {
+    if (isMockApi) return mockStore.createTemplate(file, name)
+    const body = new FormData()
+    body.set('file', file)
+    body.set('name', name)
+    return requestJson('/api/templates', { method: 'POST', body })
   },
 
   getTemplate(id: string): Promise<{ template: Template }> {

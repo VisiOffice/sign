@@ -2,6 +2,7 @@ package templates
 
 import (
 	"errors"
+	"mime"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -69,11 +70,31 @@ func templateID(r *http.Request) (string, error) {
 }
 
 func (s *Service) handleCreate(w http.ResponseWriter, r *http.Request, a actor.Actor) error {
+	var tmpl Template
 	var req createRequest
-	if !httpx.ReadJSON(w, r, &req) {
-		return nil
+	ctx := r.Context()
+	create := func(tx *store.Tx) error {
+		var err error
+		tmpl, err = createTemplate(ctx, tx, a, req)
+		return err
 	}
-	tmpl, err := s.createTemplate(r.Context(), a, req)
+	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	var err error
+	if mediaType == "multipart/form-data" {
+		src, ok := envelope.ReadTemplatePDF(w, r)
+		if !ok {
+			return nil
+		}
+		_, err = s.envelopes.UploadWith(ctx, a, src, func(tx *store.Tx, d envelope.Document) error {
+			req = createRequest{Name: d.Title, DocumentID: d.ID, DocumentVersionID: d.VersionID}
+			return create(tx)
+		})
+	} else {
+		if !httpx.ReadJSON(w, r, &req) {
+			return nil
+		}
+		err = s.db.InTx(ctx, create)
+	}
 	if err != nil {
 		return err
 	}

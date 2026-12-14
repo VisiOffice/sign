@@ -59,6 +59,7 @@ type Field struct {
 	Required     bool    `json:"required"`
 	Label        string  `json:"label"`
 	Pattern      string  `json:"validation_pattern"`
+	MappingKey   *string `json:"mapping_key,omitempty"`
 	DefaultValue *string `json:"default_value"`
 }
 
@@ -150,7 +151,7 @@ func readRoles(ctx context.Context, q store.Querier, templateID string) ([]Role,
 func readFields(ctx context.Context, q store.Querier, templateID string) ([]Field, error) {
 	rows, err := q.QueryContext(ctx,
 		`SELECT f.id, f.role_id, r.name, f.type, f.page, f.x, f.y, f.width, f.height,
-		        f.required, f.label, f.validation_pattern, f.default_value
+		        f.required, f.label, f.validation_pattern, f.default_value, f.mapping_key
 		 FROM template_fields f
 		 JOIN template_roles r ON r.template_id = f.template_id AND r.id = f.role_id
 		 WHERE f.template_id = ?
@@ -164,7 +165,7 @@ func readFields(ctx context.Context, q store.Querier, templateID string) ([]Fiel
 		var f Field
 		if err := rows.Scan(
 			&f.ID, &f.RoleID, &f.Role, &f.Type, &f.Page, &f.X, &f.Y, &f.Width, &f.Height,
-			&f.Required, &f.Label, &f.Pattern, &f.DefaultValue,
+			&f.Required, &f.Label, &f.Pattern, &f.DefaultValue, &f.MappingKey,
 		); err != nil {
 			return nil, err
 		}

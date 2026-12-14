@@ -196,10 +196,10 @@ turns it back on. `completed` is sent once the signed PDF and certificate are st
 - **Webhook endpoints** can be managed with an API key or an administrator session.
   `/v1/api_keys` is not served: keys are managed in the app. Key scopes are gone; a key can do
   everything its organisation's admin can through `/v1`.
-- **Templates.** Role and field ids are strings (the template's own ids), not integers. Template
-  fields have no `mapping_key` yet (always `null`), so `custom_fields` in `send_with_template`
-  match nothing and are ignored, as the old reference says of unknown keys. Templates without
-  roles cannot be sent. `test_mode` is refused for templates.
+- **Templates.** Role and field IDs are strings. Each field has an optional `mapping_key`
+  (returned as `null` when unset). In `send_with_template`, a matching entry in `custom_fields`
+  overrides the field's default for that request. Values follow the field's usual default-value
+  rules. Unknown keys are ignored. Sending requires at least one role and production mode.
 - **Limits.** The hosted service's hourly and per-recipient send limits, the new-account limit and
   the verified-sender check are not part of the open-source API. Reminders have no per-signer
   cooldown.

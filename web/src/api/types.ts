@@ -626,7 +626,7 @@ export interface TemplateRole {
 }
 
 export interface TemplateField extends Pick<EnvelopeField,
-  'id' | 'type' | 'page' | 'x' | 'y' | 'width' | 'height' | 'required' | 'label'> {
+  'id' | 'type' | 'page' | 'x' | 'y' | 'width' | 'height' | 'required' | 'label' | 'mapping_key'> {
   role_id: string
   role: string
   validation_pattern: string

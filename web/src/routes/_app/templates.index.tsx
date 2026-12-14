@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Files, Plus } from 'lucide-react'
@@ -56,19 +56,12 @@ function CreateTemplate({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate()
   const [name, setName] = useState('')
   const [file, setFile] = useState<File>()
-  // If template creation fails after upload, retry with the same draft.
-  const draft = useRef<{ file: File; id: string } | undefined>(undefined)
   const create = useMutation({
     mutationFn: async () => {
       if (!file || !name.trim()) throw new Error('Choose a PDF and enter a template name.')
       if (file.size > 25 * 1024 * 1024) throw new Error('Choose a PDF no larger than 25 MB.')
       if (await file.slice(0, 5).text() !== '%PDF-') throw new Error('Choose a PDF file.')
-      if (draft.current?.file !== file) {
-        const result = await api.createEnvelope(file)
-        draft.current = { file, id: result.envelope.id }
-        void client.invalidateQueries({ queryKey: ['envelopes'] })
-      }
-      return api.createTemplate(draft.current.id, name.trim())
+      return api.createTemplate(file, name.trim())
     },
     onSuccess: result => {
       client.setQueryData(['template', result.template.id], result)
@@ -76,7 +69,7 @@ function CreateTemplate({ onClose }: { onClose: () => void }) {
       void navigate({ to: '/templates/$id/edit', params: { id: result.template.id } })
     },
   })
-  return <Dialog open onClose={() => { if (!create.isPending) onClose() }} title="New template" description="The source PDF is saved as a draft in Documents.">
+  return <Dialog open onClose={() => { if (!create.isPending) onClose() }} title="New template">
     <form className="space-y-4" onSubmit={e => { e.preventDefault(); create.mutate() }}>
       <div><FieldLabel htmlFor="template-file">PDF file</FieldLabel>
         <input id="template-file" type="file" accept=".pdf,application/pdf" required disabled={create.isPending}

@@ -61,6 +61,12 @@ Status: pre-alpha. This describes the target; sections are built phase by phase.
 Whatever the backend, VisiSign records each file's SHA-256 and checks it on read, and finished files
 must be stored write-once (a lock on Drive, Object Lock or write-once keys on S3, read-only on disk).
 
+The web app creates a template with a multipart `POST /api/templates` containing a PDF in
+`file` (up to 25 MiB) and a template `name`. The document version and template are recorded
+together, without creating an envelope. JSON callers can also pass `envelope_id` and `name`
+to save a draft's roles and fields. Both paths pin the version used by the template preview
+and by every envelope created from it.
+
 ## Evidence
 
 - **Stamping** is an incremental PDF update: the uploaded bytes are kept exactly; field values are

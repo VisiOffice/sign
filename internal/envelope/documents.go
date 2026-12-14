@@ -102,7 +102,6 @@ type upload struct {
 }
 
 func readUpload(w http.ResponseWriter, r *http.Request) (Source, bool) {
-	var u upload
 	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if contentType == "application/json" {
 		var req struct {
@@ -114,6 +113,21 @@ func readUpload(w http.ResponseWriter, r *http.Request) (Source, bool) {
 		}
 		return Source{Title: req.Title, Markdown: []byte(req.Markdown)}, true
 	}
+	return readMultipartUpload(w, r, "title")
+}
+
+// ReadTemplatePDF reads a multipart file and its template name using the document upload limits.
+func ReadTemplatePDF(w http.ResponseWriter, r *http.Request) (Source, bool) {
+	src, ok := readMultipartUpload(w, r, "name")
+	if ok && (src.Markdown != nil || strings.TrimSpace(src.Title) == "") {
+		writeError(w, ValidationError("a template name and PDF file are required"))
+		return Source{}, false
+	}
+	return src, ok
+}
+
+func readMultipartUpload(w http.ResponseWriter, r *http.Request, titleField string) (Source, bool) {
+	var u upload
 	r.Body = http.MaxBytesReader(w, r.Body, maxUpload+(1<<16))
 	reader, err := r.MultipartReader()
 	if err != nil {
@@ -148,11 +162,11 @@ func readUpload(w http.ResponseWriter, r *http.Request) (Source, bool) {
 			if part.FormName() == "markdown" || mt == "text/markdown" || ext == ".md" || ext == ".markdown" {
 				u.kind = "markdown"
 			}
-		case "title":
+		case titleField:
 			var b []byte
 			b, err = io.ReadAll(io.LimitReader(part, 4097))
 			if len(b) > 4096 {
-				writeError(w, ValidationError("title is too long"))
+				writeError(w, ValidationError(titleField+" is too long"))
 				return Source{}, false
 			}
 			u.title = string(b)
@@ -162,7 +176,7 @@ func readUpload(w http.ResponseWriter, r *http.Request) (Source, bool) {
 			return Source{}, false
 		}
 	}
-	if strings.TrimSpace(u.title) == "" {
+	if titleField == "title" && strings.TrimSpace(u.title) == "" {
 		u.title = strings.TrimSuffix(name, filepath.Ext(name))
 	}
 	if u.kind == "markdown" {
@@ -182,6 +196,12 @@ func uploadError(w http.ResponseWriter, err error) {
 // Upload stores src as a new document of a's organisation: the PDF (or the rendered Markdown)
 // is checked, stored write-once under its SHA-256, and recorded with its page sizes.
 func (s *Service) Upload(ctx context.Context, a actor.Actor, src Source) (Document, error) {
+	return s.UploadWith(ctx, a, src, nil)
+}
+
+// UploadWith also runs attach in the transaction that inserts the document and its version.
+// Blob I/O and PDF processing finish before that transaction starts.
+func (s *Service) UploadWith(ctx context.Context, a actor.Actor, src Source, attach func(*store.Tx, Document) error) (Document, error) {
 	if a.OrgID == "" || caller(a).ID == "" {
 		return Document{}, errors.New("envelope: upload needs an authenticated caller")
 	}
@@ -273,6 +293,9 @@ func (s *Service) Upload(ctx context.Context, a actor.Actor, src Source) (Docume
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO document_versions (id,document_id,blob_key,sha256,page_count,page_sizes,suggested_fields,markdown_source,repair_report,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`, d.VersionID, d.ID, key, d.SHA, d.PageCount, string(dims), string(fields), source, repairReport, now)
+		if err == nil && attach != nil {
+			return attach(tx, d)
+		}
 		return err
 	})
 	return d, err

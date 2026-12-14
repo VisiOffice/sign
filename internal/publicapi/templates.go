@@ -79,7 +79,7 @@ func (s *Service) getTemplate(w http.ResponseWriter, r *http.Request, a actor.Ac
 			roleID, roleName = v.RoleID, v.Role
 		}
 		fields = append(fields, object{"id": v.ID, "role_id": roleID, "role_name": roleName, "field_type": v.Type,
-			"label": v.Label, "mapping_key": nil, "page": v.Page, "x": v.X * sz.Width, "y": v.Y * sz.Height,
+			"label": v.Label, "mapping_key": v.MappingKey, "page": v.Page, "x": v.X * sz.Width, "y": v.Y * sz.Height,
 			"width": v.Width * sz.Width, "height": v.Height * sz.Height, "required": v.Required})
 	}
 	httpx.JSON(w, 200, object{"template": object{"id": t.ID, "name": t.Name, "description": t.Description,

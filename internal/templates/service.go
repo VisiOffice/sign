@@ -33,11 +33,12 @@ type fieldInput struct {
 	Required     bool    `json:"required"`
 	Label        string  `json:"label"`
 	Pattern      string  `json:"validation_pattern"`
+	MappingKey   string  `json:"mapping_key"`
 	DefaultValue *string `json:"default_value"`
 }
 
 func (in fieldInput) placement() envelope.Placement {
-	p := envelope.Placement{Type: in.Type, Role: in.Role, Page: in.Page, X: in.X, Y: in.Y, Width: in.Width, Height: in.Height, Required: in.Required, Label: in.Label, Pattern: in.Pattern}
+	p := envelope.Placement{Type: in.Type, Role: in.Role, Page: in.Page, X: in.X, Y: in.Y, Width: in.Width, Height: in.Height, Required: in.Required, Label: in.Label, Pattern: in.Pattern, MappingKey: in.MappingKey}
 	if in.DefaultValue != nil {
 		p.DefaultValue = *in.DefaultValue
 	}
@@ -74,6 +75,7 @@ type RoleMapping struct {
 // EnvelopeRequest makes an envelope from a template: every role without both defaults must be
 // mapped. With Send, the envelope is sent at once with AccessCode and ExpiresInDays.
 type EnvelopeRequest struct {
+	CustomFields  map[string]string        `json:"-"` // v1 prefill values by mapping key
 	Roles         []RoleMapping            `json:"roles"`
 	CC            []envelope.CopyRecipient `json:"cc,omitempty"`
 	Title         string                   `json:"title"`
@@ -116,7 +118,7 @@ func readDocument(ctx context.Context, tx *store.Tx, orgID, docID, versionID str
 	return info, err
 }
 
-func (s *Service) createTemplate(ctx context.Context, a actor.Actor, req createRequest) (Template, error) {
+func createTemplate(ctx context.Context, tx *store.Tx, a actor.Actor, req createRequest) (Template, error) {
 	docID := strings.TrimSpace(req.DocumentID)
 	envIDRaw := strings.TrimSpace(req.EnvelopeID)
 	if docID != "" && envIDRaw != "" {
@@ -129,91 +131,88 @@ func (s *Service) createTemplate(ctx context.Context, a actor.Actor, req createR
 		return Template{}, ValidationError("invalid signing_order")
 	}
 
-	var result Template
-	err := s.db.InTx(ctx, func(tx *store.Tx) error {
-		var (
-			name         string
-			documentID   string
-			versionID    string
-			pageCount    int
-			signingOrder string
-			roles        []roleInput
-			fields       []fieldInput
-		)
+	var (
+		name         string
+		documentID   string
+		versionID    string
+		pageCount    int
+		signingOrder string
+		roles        []roleInput
+		fields       []fieldInput
+	)
 
-		if envIDRaw != "" {
-			if strings.TrimSpace(req.DocumentVersionID) != "" {
-				return ValidationError("document_version_id cannot be combined with envelope_id")
-			}
-			if req.Roles != nil || req.Fields != nil {
-				return ValidationError("roles and fields cannot be supplied when creating from a draft envelope")
-			}
-			envID, ok := strings.CutPrefix(envIDRaw, "sr_")
-			if !ok || envID == "" {
-				return store.ErrNotFound
-			}
-			var err error
-			documentID, versionID, name, signingOrder, pageCount, roles, fields, err = loadFromDraftEnvelope(ctx, tx, a.OrgID, envID)
-			if err != nil {
-				return err
-			}
-			if strings.TrimSpace(req.Name) != "" {
-				name = strings.TrimSpace(req.Name)
-			}
-			if req.SigningOrder != "" {
-				signingOrder = req.SigningOrder
-			}
-		} else {
-			doc, err := readDocument(ctx, tx, a.OrgID, docID, strings.TrimSpace(req.DocumentVersionID))
-			if err != nil {
-				return err
-			}
-			documentID = doc.documentID
-			versionID = doc.versionID
-			pageCount = doc.pageCount
+	if envIDRaw != "" {
+		if strings.TrimSpace(req.DocumentVersionID) != "" {
+			return Template{}, ValidationError("document_version_id cannot be combined with envelope_id")
+		}
+		if req.Roles != nil || req.Fields != nil {
+			return Template{}, ValidationError("roles and fields cannot be supplied when creating from a draft envelope")
+		}
+		envID, ok := strings.CutPrefix(envIDRaw, "sr_")
+		if !ok || envID == "" {
+			return Template{}, store.ErrNotFound
+		}
+		var err error
+		documentID, versionID, name, signingOrder, pageCount, roles, fields, err = loadFromDraftEnvelope(ctx, tx, a.OrgID, envID)
+		if err != nil {
+			return Template{}, err
+		}
+		if strings.TrimSpace(req.Name) != "" {
 			name = strings.TrimSpace(req.Name)
-			if name == "" {
-				name = doc.title
-			}
+		}
+		if req.SigningOrder != "" {
 			signingOrder = req.SigningOrder
-			if signingOrder == "" {
-				signingOrder = "parallel"
-			}
-			roles, fields, err = resolveDocumentRolesAndFields(doc, req.Roles, req.Fields)
-			if err != nil {
-				return err
-			}
 		}
-
-		name = strings.TrimSpace(name)
+	} else {
+		doc, err := readDocument(ctx, tx, a.OrgID, docID, strings.TrimSpace(req.DocumentVersionID))
+		if err != nil {
+			return Template{}, err
+		}
+		documentID = doc.documentID
+		versionID = doc.versionID
+		pageCount = doc.pageCount
+		name = strings.TrimSpace(req.Name)
 		if name == "" {
-			return ValidationError("name is required")
+			name = doc.title
 		}
-
-		id := store.NewID()
-		now := store.Now()
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO templates (id, org_id, name, description, document_id, document_version_id, signing_order, created_by, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			id, a.OrgID, name, req.Description, documentID, versionID, signingOrder, callerID(a), now, now,
-		); err != nil {
-			return err
+		signingOrder = req.SigningOrder
+		if signingOrder == "" {
+			signingOrder = "parallel"
 		}
-
-		savedRoles, err := insertRoles(ctx, tx, id, roles)
+		roles, fields, err = resolveDocumentRolesAndFields(doc, req.Roles, req.Fields)
 		if err != nil {
-			return err
+			return Template{}, err
 		}
-		if err := insertFields(ctx, tx, id, pageCount, savedRoles, fields); err != nil {
-			return err
-		}
+	}
 
-		result, err = readTemplate(ctx, tx, id, a.OrgID, false)
-		if err != nil {
-			return err
-		}
-		return result.load(ctx, tx)
-	})
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return Template{}, ValidationError("name is required")
+	}
+
+	id := store.NewID()
+	now := store.Now()
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO templates (id, org_id, name, description, document_id, document_version_id, signing_order, created_by, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, a.OrgID, name, req.Description, documentID, versionID, signingOrder, callerID(a), now, now,
+	); err != nil {
+		return Template{}, err
+	}
+
+	savedRoles, err := insertRoles(ctx, tx, id, roles)
+	if err != nil {
+		return Template{}, err
+	}
+	if err := insertFields(ctx, tx, id, pageCount, savedRoles, fields); err != nil {
+		return Template{}, err
+	}
+
+	result, err := readTemplate(ctx, tx, id, a.OrgID, false)
+	if err != nil {
+		return Template{}, err
+	}
+	err = result.load(ctx, tx)
 	return result, err
 }
 
@@ -278,16 +277,17 @@ func resolveDocumentRolesAndFields(doc docInfo, reqRoles *[]roleInput, reqFields
 				continue
 			}
 			fields = append(fields, fieldInput{
-				Role:     roleName,
-				Type:     sf.Type,
-				Page:     sf.Page,
-				X:        sf.X,
-				Y:        sf.Y,
-				Width:    sf.Width,
-				Height:   sf.Height,
-				Required: sf.Required,
-				Label:    sf.Label,
-				Pattern:  sf.Pattern,
+				Role:       roleName,
+				Type:       sf.Type,
+				Page:       sf.Page,
+				X:          sf.X,
+				Y:          sf.Y,
+				Width:      sf.Width,
+				Height:     sf.Height,
+				Required:   sf.Required,
+				Label:      sf.Label,
+				Pattern:    sf.Pattern,
+				MappingKey: sf.MappingKey,
 			})
 		}
 	}
@@ -364,7 +364,7 @@ func loadFromDraftEnvelope(ctx context.Context, tx *store.Tx, orgID, envID strin
 	}
 
 	fRows, err := tx.QueryContext(ctx,
-		`SELECT coalesce(signer_id, ''), role, type, page, x, y, width, height, required, label, validation_pattern, nullif(default_value, '')
+		`SELECT coalesce(signer_id, ''), role, type, page, x, y, width, height, required, label, validation_pattern, nullif(default_value, ''), coalesce(mapping_key, '')
 		 FROM fields WHERE envelope_id = ? ORDER BY page, y, x, id`, envID)
 	if err != nil {
 		return
@@ -378,7 +378,7 @@ func loadFromDraftEnvelope(ctx context.Context, tx *store.Tx, orgID, envID strin
 		)
 		if err = fRows.Scan(
 			&signerID, &fRole, &fi.Type, &fi.Page, &fi.X, &fi.Y, &fi.Width, &fi.Height,
-			&fi.Required, &fi.Label, &fi.Pattern, &fi.DefaultValue,
+			&fi.Required, &fi.Label, &fi.Pattern, &fi.DefaultValue, &fi.MappingKey,
 		); err != nil {
 			return
 		}
@@ -528,10 +528,10 @@ func insertFields(ctx context.Context, tx *store.Tx, templateID string, pageCoun
 		seen[id] = true
 
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO template_fields (id, template_id, role_id, type, page, x, y, width, height, required, label, validation_pattern, default_value)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO template_fields (id, template_id, role_id, type, page, x, y, width, height, required, label, validation_pattern, default_value, mapping_key)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, nullif(?, ''))`,
 			id, templateID, role.ID, in.Type, in.Page, in.X, in.Y, in.Width, in.Height,
-			in.Required, in.Label, in.Pattern, in.DefaultValue,
+			in.Required, in.Label, in.Pattern, in.DefaultValue, in.MappingKey,
 		); err != nil {
 			return err
 		}
@@ -746,7 +746,7 @@ func (s *Service) CreateEnvelope(ctx context.Context, a actor.Actor, id string, 
 		return envelope.Envelope{}, err
 	}
 
-	signers, fields, err := buildEnvelopeInputs(t, req.Roles)
+	signers, fields, err := buildEnvelopeInputs(t, req.Roles, req.CustomFields)
 	if err != nil {
 		return envelope.Envelope{}, err
 	}
@@ -790,7 +790,7 @@ func (s *Service) CreateEnvelope(ctx context.Context, a actor.Actor, id string, 
 	return s.envelopes.Create(ctx, a, t.DocumentID, t.DocumentVersionID, p, send)
 }
 
-func buildEnvelopeInputs(t Template, mappings []RoleMapping) ([]envelope.SignerInput, []envelope.Placement, error) {
+func buildEnvelopeInputs(t Template, mappings []RoleMapping, customFields map[string]string) ([]envelope.SignerInput, []envelope.Placement, error) {
 	rolesByName := make(map[string]Role, len(t.Roles))
 	for _, r := range t.Roles {
 		rolesByName[strings.ToLower(r.Name)] = r
@@ -870,6 +870,12 @@ func buildEnvelopeInputs(t Template, mappings []RoleMapping) ([]envelope.SignerI
 		}
 		if f.DefaultValue != nil {
 			p.DefaultValue = *f.DefaultValue
+		}
+		if f.MappingKey != nil {
+			p.MappingKey = *f.MappingKey
+			if value, ok := customFields[p.MappingKey]; ok {
+				p.DefaultValue = value
+			}
 		}
 		fields = append(fields, p)
 	}

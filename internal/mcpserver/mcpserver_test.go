@@ -544,6 +544,10 @@ func TestTemplateToolsHappyPath(t *testing.T) {
 		env := newTestEnv(t, db)
 		tmplID := seedTemplate(t, env, env.actorA, "Standard NDA", "# NDA\n\n{{signature:Contractor}}\n")
 
+		if _, err := db.ExecContext(t.Context(), "UPDATE template_fields SET mapping_key=? WHERE template_id=?", "contractor_sig", strings.TrimPrefix(tmplID, "tmpl_")); err != nil {
+			t.Fatal(err)
+		}
+
 		sess := connectClient(t, env.protected, env.rawKeyA)
 
 		// list_templates.
@@ -556,6 +560,10 @@ func TestTemplateToolsHappyPath(t *testing.T) {
 		got := callToolJSON[templates.Template](t, sess, "get_template", map[string]any{"id": tmplID})
 		if got.ID != tmplID || len(got.Roles) != 1 || got.Roles[0].Name != "Contractor" || len(got.Fields) != 1 {
 			t.Fatalf("unexpected get_template output: %+v", got)
+		}
+
+		if key := got.Fields[0].MappingKey; key == nil || *key != "contractor_sig" {
+			t.Fatal("get_template omitted field mapping key")
 		}
 
 		// send_from_template.

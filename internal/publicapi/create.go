@@ -417,8 +417,7 @@ func (s *Service) sendTemplate(w http.ResponseWriter, r *http.Request, a actor.A
 	if len(t.Roles) == 0 {
 		return validation("The template has no roles.")
 	}
-	// Each signer names a role by name or id. custom_fields prefill fields by mapping_key;
-	// templates have none yet, so every key is unmatched and, as documented, ignored.
+	// Each signer names a role by name or id.
 	roles := make([]string, len(in.Signers))
 	mappings := make([]templates.RoleMapping, len(in.Signers))
 	for i, p := range in.Signers {
@@ -439,7 +438,7 @@ func (s *Service) sendTemplate(w http.ResponseWriter, r *http.Request, a actor.A
 		roles[i] = t.Roles[j].Name
 		mappings[i] = templates.RoleMapping{Role: t.Roles[j].Name, Name: p.Name, Email: p.Email}
 	}
-	req := templates.EnvelopeRequest{Roles: mappings, Title: in.Title, Message: &in.Message}
+	req := templates.EnvelopeRequest{Roles: mappings, Title: in.Title, Message: &in.Message, CustomFields: in.Custom}
 	return s.send(w, r, a, in, metadata, func(ctx context.Context) (envelope.Envelope, error) {
 		return s.templates.CreateEnvelope(ctx, a, tid, req)
 	}, func(e envelope.Envelope, i int) string {

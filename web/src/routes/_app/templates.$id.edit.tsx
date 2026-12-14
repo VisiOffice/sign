@@ -57,7 +57,7 @@ function TemplateEditor({ template }: { template: Template }) {
           id: f.id, type: f.type, page: f.page, ...clampFieldRect(f),
           role: roles.find(r => r.id === f.role_id)!.name.trim(),
           label: f.label, required: f.required, validation_pattern: f.validation_pattern,
-          default_value: f.default_value || null,
+          default_value: f.default_value || null, mapping_key: f.mapping_key || undefined,
         })),
       })
     },
@@ -168,6 +168,10 @@ function TemplateEditor({ template }: { template: Template }) {
             </Select></div>
           <div><FieldLabel htmlFor="field-label">Label</FieldLabel>
             <Input id="field-label" value={field.label} onChange={e => patchField(field.id, { label: e.target.value })} /></div>
+          <div><FieldLabel htmlFor="field-mapping-key">Mapping key (optional)</FieldLabel>
+            <Input id="field-mapping-key" value={field.mapping_key ?? ''} maxLength={64}
+              aria-describedby="mapping-key-hint" onChange={e => patchField(field.id, { mapping_key: e.target.value })} />
+            <p id="mapping-key-hint" className="mt-1 text-xs text-[var(--text-muted)]">Use lowercase letters, digits, or underscores.</p></div>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={field.required}
             onChange={e => patchField(field.id, { required: e.target.checked })} />Required field</label>
           {!['signature', 'initials'].includes(field.type) && <div><FieldLabel htmlFor="field-default">Default value</FieldLabel>

@@ -700,8 +700,9 @@ func TestTemplates(t *testing.T) {
 			"name": "Lease", "description": "Standard lease", "document_id": doc.ID, "signing_order": "sequential",
 			"roles": []any{map[string]any{"name": "Tenant", "order": 1}, map[string]any{"name": "Landlord", "order": 2}},
 			"fields": []any{
-				map[string]any{"role": "Tenant", "type": "signature", "page": 1, "x": .1, "y": .5, "width": .2, "height": .05, "required": true},
+				map[string]any{"role": "Tenant", "type": "signature", "page": 1, "x": .1, "y": .5, "width": .2, "height": .05, "required": true, "mapping_key": "tenant_sig"},
 				map[string]any{"role": "Landlord", "type": "signature", "page": 1, "x": .5, "y": .5, "width": .2, "height": .05, "required": true},
+				map[string]any{"role": "Tenant", "type": "text", "page": 1, "x": .1, "y": .6, "width": .2, "height": .05, "mapping_key": "unit"},
 			},
 		}, 201, &tmpl)
 		id := tmpl.Template.ID
@@ -711,7 +712,7 @@ func TestTemplates(t *testing.T) {
 			Pagination pagination        `json:"pagination"`
 		}
 		f.v1("acme", "GET", "/v1/templates", nil, 200, &list)
-		if len(list.Templates) != 1 || list.Templates[0].ID != id || list.Templates[0].Roles != 2 || list.Templates[0].Fields != 2 ||
+		if len(list.Templates) != 1 || list.Templates[0].ID != id || list.Templates[0].Roles != 2 || list.Templates[0].Fields != 3 ||
 			list.Templates[0].Order != "one_at_a_time" || list.Pagination.TotalCount != 1 {
 			t.Fatalf("list %+v", list)
 		}
@@ -732,7 +733,7 @@ func TestTemplates(t *testing.T) {
 			} `json:"template"`
 		}
 		f.v1("acme", "GET", "/v1/templates/"+id, nil, 200, &got)
-		if len(got.Template.Roles) != 2 || got.Template.Roles[0].Order != 0 || len(got.Template.Fields) != 2 {
+		if len(got.Template.Roles) != 2 || got.Template.Roles[0].Order != 0 || len(got.Template.Fields) != 3 {
 			t.Fatalf("template %+v", got.Template)
 		}
 		// Points: x is a fraction of a page some hundreds of points wide.
@@ -740,10 +741,14 @@ func TestTemplates(t *testing.T) {
 			t.Fatalf("x %v", x)
 		}
 
+		if got.Template.Fields[0]["mapping_key"] != "tenant_sig" || got.Template.Fields[1]["mapping_key"] != nil {
+			t.Fatalf("unexpected template mapping keys: %+v", got.Template.Fields)
+		}
+
 		var out created
 		f.v1("acme", "POST", "/v1/signature_requests/send_with_template", map[string]any{
 			"template_id": id, "title": "Lease for Unit 4", "metadata": map[string]any{"unit": "4"},
-			"custom_fields":      map[string]any{"anything": "ignored"},
+			"custom_fields":      map[string]any{"anything": "ignored", "unit": "4B"},
 			"cc_email_addresses": []string{"observer@example.test"},
 			"signers": signers(
 				map[string]any{"role": "landlord", "name": "Larry", "email": "larry@example.test"},
@@ -753,6 +758,10 @@ func TestTemplates(t *testing.T) {
 		r := out.Request
 		if len(r.CC) != 1 || r.CC[0] != "observer@example.test" || r.Title != "Lease for Unit 4" || r.Order != "one_at_a_time" || string(r.Metadata) != `{"unit":"4"}` || len(r.Signers) != 2 {
 			t.Fatalf("from template %+v", r)
+		}
+		var unit string
+		if err := db.QueryRowContext(t.Context(), "SELECT default_value FROM fields WHERE envelope_id=? AND mapping_key=?", strings.TrimPrefix(r.ID, "sr_"), "unit").Scan(&unit); err != nil || unit != "4B" {
+			t.Fatalf("mapped field default = %q, error %v", unit, err)
 		}
 		for _, s := range r.Signers {
 			if (s.Email == "tina@example.test") != (s.SigningURL != "") {

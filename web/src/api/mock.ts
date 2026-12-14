@@ -1285,7 +1285,6 @@ class MockStore {
   // --- Templates (session API) ---
   private templates = new Map<string, Template>()
   private templatePdfs = new Map<string, Uint8Array>()
-  private templateSources = new Map<string, string[]>()
 
   async listTemplates(includeArchived: boolean, cursor?: string): Promise<TemplateList> {
     this.requireAuth()
@@ -1295,9 +1294,9 @@ class MockStore {
     return { templates: structuredClone(page), next_cursor: start + page.length < all.length ? page[page.length - 1]!.id : null }
   }
 
-  async createTemplate(envelopeId: string, name: string) {
-    const { envelope } = await this.getEnvelope(envelopeId)
-    const bytes = await this.getEnvelopePdf(envelopeId)
+  async createTemplate(file: File, name: string) {
+    this.requireAuth()
+    const bytes = new Uint8Array(await file.arrayBuffer())
     const { getDocument, GlobalWorkerOptions } = await import('pdfjs-dist')
     GlobalWorkerOptions.workerSrc = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default
     const task = getDocument({ data: bytes.slice() })
@@ -1313,8 +1312,8 @@ class MockStore {
     const template: Template = {
       id: randomId('tmpl'), name, description: '', roles: [], fields: [],
       document_id: randomId('doc'), document_version_id: randomId('version'), source_kind: 'pdf',
-      page_count: pageCount, document_sha256: envelope.document_sha256,
-      signing_order: envelope.signing_order, created_by: this.user.id,
+      page_count: pageCount, document_sha256: makeHash(file.name + now),
+      signing_order: 'parallel', created_by: this.user.id,
       created_at: now, updated_at: now, archived_at: null,
     }
     if (crypto.subtle) {
@@ -1322,7 +1321,6 @@ class MockStore {
       template.document_sha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
     }
     this.templates.set(template.id, template)
-    this.templateSources.set(template.id, [envelopeId])
     this.templatePdfs.set(template.id, bytes)
     return { template: structuredClone(template) }
   }
@@ -1341,15 +1339,18 @@ class MockStore {
 
   async getTemplatePdf(id: string) {
     this.templateRecord(id)
-    const source = this.templateSources.get(id)?.find(source => this.envelopes.has(source))
-    if (!source) throw new ApiError(404, 'not_found', 'Original PDF unavailable.')
-    return this.getEnvelopePdf(source)
+    const bytes = this.templatePdfs.get(id)
+    if (!bytes) throw new ApiError(404, 'not_found', 'Original PDF unavailable.')
+    return bytes.slice()
   }
 
   async updateTemplate(id: string, payload: TemplateUpdate) {
     const template = this.templateRecord(id, true)
     const roles = payload.roles.map(r => ({ ...r, name: r.name.trim(), id: r.id ?? randomId('role') }))
     const fields = payload.fields.map(field => {
+      if (field.mapping_key && !/^[a-z0-9_]{1,64}$/.test(field.mapping_key)) {
+        throw new ApiError(400, 'validation_error', 'Invalid mapping key.')
+      }
       const role = roles.find(r => r.name === field.role)
       if (!role) throw new ApiError(400, 'validation_error', 'Choose a role for each field.')
       return { ...field, role_id: role.id }
@@ -1381,7 +1382,6 @@ class MockStore {
     stored.document_sha256 = template.document_sha256
     stored.page_count = template.page_count
     stored.message = payload.message
-    this.templateSources.get(id)!.push(stored.id)
     return this.updateEnvelope(envelope.id, {
       signing_order: template.signing_order, message: payload.message, fields,
       signers: [...signers, ...payload.cc.map((cc, index) => ({

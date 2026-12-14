@@ -135,22 +135,32 @@ type uploadedDoc struct {
 
 func (f *fixture) uploadPDF(filename string) uploadedDoc {
 	f.t.Helper()
+	body := f.multipartPDF("/api/documents", filename, "", testPDF(f.t), http.StatusCreated)
+	return decode[struct {
+		Document uploadedDoc `json:"document"`
+	}](f.t, body).Document
+}
+
+func (f *fixture) multipartPDF(path, filename, name string, pdf []byte, status int) []byte {
+	f.t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	part, err := mw.CreateFormFile("file", filename)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	if _, err := part.Write(testPDF(f.t)); err != nil {
+	if _, err := part.Write(pdf); err != nil {
 		f.t.Fatal(err)
+	}
+	if name != "" {
+		if err := mw.WriteField("name", name); err != nil {
+			f.t.Fatal(err)
+		}
 	}
 	if err := mw.Close(); err != nil {
 		f.t.Fatal(err)
 	}
-	body := f.request(http.MethodPost, "/api/documents", mw.FormDataContentType(), buf.Bytes(), http.StatusCreated)
-	return decode[struct {
-		Document uploadedDoc `json:"document"`
-	}](f.t, body).Document
+	return f.request(http.MethodPost, path, mw.FormDataContentType(), buf.Bytes(), status)
 }
 
 func (f *fixture) uploadMarkdown(title, md string) uploadedDoc {
@@ -187,6 +197,69 @@ func envResponse(t *testing.T, data []byte) envelopeDetail {
 	return decode[struct {
 		Envelope envelopeDetail `json:"envelope"`
 	}](t, data).Envelope
+}
+
+func TestStandaloneUpload(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		f := setup(t, db)
+		sound := testPDF(t)
+		upload := func(name string, pdf []byte, status int) []byte {
+			return f.multipartPDF("/api/templates", "Source.pdf", name, pdf, status)
+		}
+		tmpl := tmplResponse(t, upload("Lease", sound, 201))
+		path := "/api/templates/" + tmpl.ID
+		preview := f.request("GET", path+"/document", "", nil, 200)
+		sum := sha256.Sum256(sound)
+		if tmpl.Name != "Lease" || tmpl.PageCount != 2 || tmpl.DocumentSHA256 != hex.EncodeToString(sum[:]) || !bytes.Equal(sound, preview) {
+			t.Fatal("template did not pin the uploaded PDF", tmpl)
+		}
+
+		// Damage the cross-reference offset. The repaired bytes become the pinned version.
+		cut := bytes.LastIndex(sound, []byte("startxref"))
+		damaged := append(bytes.Clone(sound[:cut]), []byte("startxref\n12\n%%EOF\n")...)
+		repaired := tmplResponse(t, upload("Repaired", damaged, 201))
+		preview = f.request("GET", "/api/templates/"+repaired.ID+"/document", "", nil, 200)
+		sum = sha256.Sum256(preview)
+		var report struct {
+			Repaired bool   `json:"repaired"`
+			Original string `json:"original_sha256"`
+		}
+		var raw string
+		if err := db.QueryRowContext(t.Context(), "SELECT repair_report FROM document_versions WHERE id=?", repaired.DocumentVersionID).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		inputHash := sha256.Sum256(damaged)
+		if err := json.Unmarshal([]byte(raw), &report); err != nil || !report.Repaired || report.Original != hex.EncodeToString(inputHash[:]) ||
+			repaired.PageCount != 2 || repaired.DocumentSHA256 != hex.EncodeToString(sum[:]) || bytes.Equal(damaged, preview) {
+			t.Fatalf("unexpected repaired version: %s, %+v", raw, repaired)
+		}
+
+		pdf := fpdf.New("P", "pt", "Letter", "")
+		pdf.SetProtection(fpdf.CnProtectPrint, "reader", "owner")
+		pdf.AddPage()
+		var encrypted bytes.Buffer
+		if err := pdf.Output(&encrypted); err != nil {
+			t.Fatal(err)
+		}
+		if body := upload("Encrypted", encrypted.Bytes(), 400); !bytes.Contains(body, []byte("encrypted PDFs")) {
+			t.Fatalf("unexpected encryption error: %s", body)
+		}
+		upload("Oversize", make([]byte, (25<<20)+1), 413)
+		upload("", sound, 400)
+		var documents, versions, templates, envelopes int
+		if err := db.QueryRowContext(t.Context(), `SELECT (SELECT count(*) FROM documents), (SELECT count(*) FROM document_versions),
+			(SELECT count(*) FROM templates), (SELECT count(*) FROM envelopes)`).Scan(&documents, &versions, &templates, &envelopes); err != nil {
+			t.Fatal(err)
+		}
+		if documents != 2 || versions != 2 || templates != 2 || envelopes != 0 {
+			t.Fatalf("got %d documents, %d versions, %d templates, %d envelopes", documents, versions, templates, envelopes)
+		}
+
+		f.actor = actor.Actor{OrgID: "elsewhere", UserID: "other-user", Via: actor.ViaSession}
+		f.request("GET", path, "", nil, 404)
+		f.request("GET", path+"/document", "", nil, 404)
+		f.json("POST", path+"/envelopes", map[string]any{}, 404)
+	})
 }
 
 func TestPDFTemplateWithTwoRolesAndEnvelopeCreation(t *testing.T) {
@@ -606,7 +679,7 @@ func TestCreateFromDraftEnvelopeAndUpdate(t *testing.T) {
 				{"id": "s2", "name": "Hiring Manager", "email": "mgr@example.test", "role": "Manager", "order": 2},
 			},
 			"fields": []map[string]any{
-				{"id": "f1", "signer_id": "s1", "type": "signature", "page": 1, "x": 0.1, "y": 0.7, "width": 0.3, "height": 0.08, "required": true, "label": "Candidate Signature"},
+				{"id": "f1", "signer_id": "s1", "type": "signature", "page": 1, "x": 0.1, "y": 0.7, "width": 0.3, "height": 0.08, "required": true, "label": "Candidate Signature", "mapping_key": "candidate_sig"},
 				{"id": "f2", "signer_id": "s2", "type": "signature", "page": 1, "x": 0.5, "y": 0.7, "width": 0.3, "height": 0.08, "required": true, "label": "Manager Signature"},
 			},
 		}, http.StatusOK))
@@ -627,11 +700,37 @@ func TestCreateFromDraftEnvelopeAndUpdate(t *testing.T) {
 			t.Fatalf("fields were not copied to roles: %+v", tmpl.Fields)
 		}
 
+		if key := tmpl.Fields[0].MappingKey; key == nil || *key != "candidate_sig" || tmpl.Fields[1].MappingKey != nil {
+			t.Fatalf("draft mapping keys lost: %+v", tmpl.Fields)
+		}
+
 		// Sending the draft makes it ineligible for template creation (409).
 		f.json(http.MethodPost, "/api/envelopes/"+draft.ID+"/send", map[string]any{}, http.StatusOK)
 		f.json(http.MethodPost, "/api/templates", map[string]any{
 			"envelope_id": draft.ID,
 		}, http.StatusConflict)
+
+		f.json("POST", "/api/envelopes/"+draft.ID+"/void", map[string]string{"reason": "New version"}, 200)
+		pdf := f.request("GET", "/api/templates/"+tmpl.ID+"/document", "", nil, 200)
+		sum := sha256.Sum256(pdf)
+		if hex.EncodeToString(sum[:]) != doc.SHA {
+			t.Fatal("voiding the source envelope changed the template PDF")
+		}
+
+		// Update keys, then reject invalid edits without losing the saved key.
+		fields := tmpl.Fields
+		key := strings.Repeat("a", 63) + "1"
+		fields[0].MappingKey = &key
+		path := "/api/templates/" + tmpl.ID
+		f.json("PATCH", path, map[string]any{"fields": fields}, 200)
+		for _, bad := range []string{"Upper", "two words", strings.Repeat("_", 65)} {
+			fields[0].MappingKey = &bad
+			f.json("PATCH", path, map[string]any{"fields": fields}, 400)
+		}
+		got := tmplResponse(t, f.json("GET", path, nil, 200))
+		if got.Fields[0].MappingKey == nil || *got.Fields[0].MappingKey != key {
+			t.Fatal("saved mapping key lost after rejected edits")
+		}
 
 		// Update template: rename roles (preserving existing fields) and set default recipient for Manager.
 		updated := tmplResponse(t, f.json(http.MethodPatch, "/api/templates/"+tmpl.ID, map[string]any{
@@ -664,6 +763,10 @@ func TestCreateFromDraftEnvelopeAndUpdate(t *testing.T) {
 		}, http.StatusCreated))
 		if len(env.Signers) != 2 || env.Signers[1].Name != "Pat VP" || env.Signers[1].Email != "pat@acme.test" {
 			t.Fatalf("default role recipient was not applied: %+v", env.Signers)
+		}
+
+		if env.Fields[0].MappingKey != key {
+			t.Fatalf("new envelope field mapping key = %q", env.Fields[0].MappingKey)
 		}
 
 		// List search and pagination.
@@ -847,6 +950,13 @@ func TestTemplateUsesPinnedVersion(t *testing.T) {
 		}
 		if latest := envResponse(t, f.json(http.MethodPost, "/api/envelopes", map[string]any{"document_id": doc.ID}, http.StatusCreated)); latest.VersionID != newer {
 			t.Fatalf("draft without a version should use the latest, got %s", latest.VersionID)
+		}
+		saved := tmplResponse(t, f.json("POST", "/api/templates", map[string]string{"envelope_id": draft.ID, "name": "Saved draft"}, 201))
+		f.json("DELETE", "/api/envelopes/"+draft.ID, nil, 204)
+		preview := f.request("GET", "/api/templates/"+saved.ID+"/document", "", nil, 200)
+		sum := sha256.Sum256(preview)
+		if saved.Name != "Saved draft" || saved.DocumentVersionID != doc.VersionID || hex.EncodeToString(sum[:]) != doc.SHA {
+			t.Fatal("template lost its pinned PDF after draft deletion")
 		}
 		other := f.uploadPDF("Other.pdf")
 		f.json(http.MethodPost, "/api/envelopes", map[string]any{"document_id": doc.ID, "document_version_id": other.VersionID}, http.StatusNotFound)
