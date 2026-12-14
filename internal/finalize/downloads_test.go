@@ -68,11 +68,21 @@ func TestSignerDownloads(t *testing.T) {
 		ctx := t.Context()
 		f := newFixture(t, db, config.Default())
 		f.service.PublicRoutes(f.mux)
+		path := "/api/envelopes/sr_" + f.id + "/correct"
+		f.request("POST", path, "application/json", []byte(`{"add_cc":[{"name":"Records Office","email":"records@example.test"}]}`), "org", 200)
 		f.sign(0)
 		f.sign(1)
 		requireOK(t, f.service.handle(ctx, f.job()))
 		signed := f.download(SignedPDF, "org", 200)
 		cert := f.download(CertificatePDF, "org", 200)
+		f.request("POST", path, "application/json", []byte(`{"message":"after completion"}`), "org", 409)
+		var attachments string
+		requireOK(t, db.QueryRowContext(ctx, "SELECT attachments FROM mail_outbox WHERE kind='all_completed' AND to_addr='records@example.test'").Scan(&attachments))
+		var attached []mail.BlobAttachment
+		requireOK(t, json.Unmarshal([]byte(attachments), &attached))
+		if len(attached) != 2 || attached[0].Filename != SignedPDF || attached[1].Filename != CertificatePDF {
+			t.Fatal("missing CC attachments")
+		}
 		// Files that fit are attached to every email, and a signer's carries no links.
 		count(t, db, "SELECT count(*) FROM completion_downloads", 0)
 		var text string
@@ -88,10 +98,13 @@ func TestSignerDownloads(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			if p := d.Signers[len(d.Signers)-1]; p.Status != "CC recipient" || p.Email != "records@example.test" || p.Name != "Records Office" || !p.SignedAt.IsZero() {
+				t.Fatal("wrong CC certificate entry")
+			}
 			d.DocumentTitle = "Large agreement"
 			return f.service.notify(ctx, tx, "org", d, big[0], big[1])
 		}))
-		count(t, db, "SELECT count(*) FROM completion_downloads WHERE envelope_id=? AND token_hash IS NULL", 2, f.id)
+		count(t, db, "SELECT count(*) FROM completion_downloads WHERE envelope_id=? AND token_hash IS NULL", 3, f.id)
 
 		memory := mail.NewMemoryTransport()
 		outbox := mail.NewOutbox(db, f.service.DeliveryTransport(memory), mail.OutboxOptions{Blobs: blob.Tracked(f.disk, "disk", store.BlobRegistry{DB: db})})
@@ -155,6 +168,14 @@ func TestSignerDownloads(t *testing.T) {
 		}
 		get("/download/"+token+"/signed.pdf", 404)
 		get("/download/"+again[1]+"/signed.pdf", 200)
+		cc := deliver("records@example.test")
+		ccLinks := downloadLink.FindStringSubmatch(cc.Text)
+		if len(ccLinks) == 0 || ccLinks[1] == token || strings.Contains(cc.Text+cc.HTML, "/sign/") {
+			t.Fatal("wrong CC link")
+		}
+		if !bytes.Equal(get("/download/"+ccLinks[1]+"/signed.pdf", 200), signed) {
+			t.Fatal("wrong CC download")
+		}
 		// Bob's link is his own, and links expire.
 		bob := downloadLink.FindStringSubmatch(deliver("bob@example.test").Text)
 		get("/download/"+bob[1]+"/certificate.pdf", 200)
@@ -173,5 +194,11 @@ func TestSignerDownloads(t *testing.T) {
 		if len(memory.Sent()) != before {
 			t.Fatal("delivered a dead download link")
 		}
+		t.Run("certificate recipient", func(t *testing.T) {
+			text := strings.Join(strings.Fields(pdfTool(t, "pdftotext", cert, "-", "-")), " ")
+			if !strings.Contains(text, "Records Office") || !strings.Contains(text, "CC RECIPIENT") {
+				t.Fatal("CC name or role missing from certificate PDF")
+			}
+		})
 	})
 }

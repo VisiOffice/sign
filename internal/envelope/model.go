@@ -53,6 +53,7 @@ type Summary struct {
 // and the audit trail.
 type Envelope struct {
 	Summary
+	CanCorrect       bool        `json:"can_correct"`
 	DocumentID       string      `json:"document_id"`
 	VersionID        string      `json:"document_version_id"`
 	Message          string      `json:"message"`
@@ -262,6 +263,14 @@ func (e *Envelope) load(ctx context.Context, tx *store.Tx, me string) error {
 	if err != nil {
 		return err
 	}
+	if e.Status == "sent" {
+		err := e.correctionAccess(ctx, tx, me)
+		var state StateError
+		if err != nil && !missing(err) && !errors.As(err, &state) {
+			return err
+		}
+		e.CanCorrect = err == nil
+	}
 	if err = e.loadFinished(ctx, tx); err != nil {
 		return err
 	}
@@ -284,6 +293,9 @@ func (e *Envelope) load(ctx context.Context, tx *store.Tx, me string) error {
 		ev := eventView{ID: v.ID, EnvelopeID: "sr_" + e.ID, Type: v.Action, ActorKind: string(v.Actor.Kind), ActorName: v.Actor.ID, Summary: strings.ReplaceAll(string(v.Action), ".", " "), At: v.OccurredAt, Prev: v.PrevHash, Hash: v.Hash}
 		if v.Actor.Kind == audit.ActorSender {
 			ev.ActorKind = "user"
+		}
+		if summary, ok := v.Metadata["summary"].(string); ok && v.Action == audit.ActionEnvelopeCorrected {
+			ev.Summary = summary
 		}
 		if name, ok := v.Metadata["actor_name"].(string); ok && name != "" {
 			ev.ActorName = name

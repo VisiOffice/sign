@@ -743,14 +743,15 @@ func TestTemplates(t *testing.T) {
 		var out created
 		f.v1("acme", "POST", "/v1/signature_requests/send_with_template", map[string]any{
 			"template_id": id, "title": "Lease for Unit 4", "metadata": map[string]any{"unit": "4"},
-			"custom_fields": map[string]any{"anything": "ignored"},
+			"custom_fields":      map[string]any{"anything": "ignored"},
+			"cc_email_addresses": []string{"observer@example.test"},
 			"signers": signers(
 				map[string]any{"role": "landlord", "name": "Larry", "email": "larry@example.test"},
 				map[string]any{"role_id": got.Template.Roles[0].ID, "name": "Tina", "email": "tina@example.test", "delivery": "url"},
 			),
 		}, 201, &out)
 		r := out.Request
-		if r.Title != "Lease for Unit 4" || r.Order != "one_at_a_time" || string(r.Metadata) != `{"unit":"4"}` || len(r.Signers) != 2 {
+		if len(r.CC) != 1 || r.CC[0] != "observer@example.test" || r.Title != "Lease for Unit 4" || r.Order != "one_at_a_time" || string(r.Metadata) != `{"unit":"4"}` || len(r.Signers) != 2 {
 			t.Fatalf("from template %+v", r)
 		}
 		for _, s := range r.Signers {
@@ -874,5 +875,26 @@ func TestEmbedPage(t *testing.T) {
 				t.Fatalf("%s = %d %s", path, res.StatusCode, b)
 			}
 		}
+	})
+}
+
+func TestCopiesAndCorrections(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		f := setup(t, db)
+		r := f.create("acme", map[string]any{
+			"signers":            signers(map[string]any{"name": "Tenant", "email": "tenant@example.test", "role": "Tenant"}),
+			"cc_email_addresses": []string{"first@example.test"},
+		})
+		if len(r.CC) != 1 || r.CC[0] != "first@example.test" || len(r.Signers) != 1 {
+			t.Fatal("invalid create recipients")
+		}
+		path := "/v1/signature_requests/" + r.ID
+		var out created
+		f.v1("acme", "POST", path+"/correct", map[string]any{"cc_email_addresses": []string{"next@example.test"}, "signer": map[string]any{"id": r.Signers[0].ID, "email": "tenant2@example.test"}}, 200, &out)
+		f.v1("acme", "GET", path, nil, 200, &out)
+		if len(out.Request.Signers) != 1 || out.Request.Signers[0].Email != "tenant2@example.test" || strings.Join(out.Request.CC, ",") != "first@example.test,next@example.test" {
+			t.Fatal("invalid corrected recipients")
+		}
+		f.v1("other", "POST", path+"/correct", map[string]any{"message": "unauthorized"}, 404, nil)
 	})
 }

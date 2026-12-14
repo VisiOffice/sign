@@ -57,6 +57,7 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	handle("PATCH /api/envelopes/{id}", s.detail)
 	handle("DELETE /api/envelopes/{id}", s.detail)
 	handle("POST /api/envelopes/{id}/send", s.detail)
+	handle("POST /api/envelopes/{id}/correct", s.detail)
 	handle("POST /api/envelopes/{id}/void", s.detail)
 	handle("POST /api/envelopes/{id}/self-sign", s.detail)
 	handle("GET /api/envelopes/{id}/document", s.download)
@@ -134,6 +135,12 @@ func (s *Service) detail(w http.ResponseWriter, r *http.Request, a actor.Actor) 
 			return nil
 		}
 		result, err = s.Send(ctx, a, id, o)
+	case "POST /api/envelopes/{id}/correct":
+		var c Correction
+		if !httpx.ReadJSON(w, r, &c) {
+			return nil
+		}
+		result, err = s.Correct(ctx, a, id, c)
 	case "POST /api/envelopes/{id}/void":
 		var req struct {
 			Reason string `json:"reason"`

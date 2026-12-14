@@ -225,6 +225,8 @@ export interface EnvelopeField {
   /** Placeholder role from a template or markdown token, before a signer is assigned. */
   role?: string
   validation_pattern?: string
+  mapping_key?: string
+  default_value?: string
   value: string | null
   signature_data_url?: string | null
 }
@@ -259,6 +261,7 @@ export interface EnvelopeSummary {
 }
 
 export interface EnvelopeDetail extends EnvelopeSummary {
+  can_correct?: boolean
   message: string
   has_access_code: boolean
   signed_document_sha256: string | null
@@ -308,6 +311,10 @@ export interface UpdateEnvelopeRequest {
     height: number
     required: boolean
     label: string
+    role?: string
+    validation_pattern?: string
+    mapping_key?: string
+    default_value?: string
   }>
 }
 
@@ -334,9 +341,17 @@ export interface CreateEnvelopeRequest {
 
 /** POST /api/envelopes/:id/send */
 export interface SendEnvelopeRequest {
+  notify_cc?: boolean
   message: string
   access_code?: string
   expires_in_days: number
+}
+
+export interface CorrectEnvelopeRequest {
+  signer?: { id: string; name?: string; email?: string }
+  expires_at?: string
+  message?: string
+  add_cc?: Array<{ name: string; email: string }>
 }
 
 /** POST /api/envelopes/:id/remind */

@@ -337,6 +337,7 @@ func TestInitializeAndToolsList(t *testing.T) {
 			"send_from_template":        {readOnly: false, destructive: false, openWorld: true, descMust: []string{"email", "confirm"}},
 			"list_templates":            {readOnly: true, destructive: false, openWorld: false},
 			"get_template":              {readOnly: true, destructive: false, openWorld: false},
+			"correct_signature_request": {readOnly: false, destructive: true, openWorld: true, descMust: []string{"email", "confirm"}},
 			"cancel_signature_request":  {readOnly: false, destructive: true, openWorld: true, descMust: []string{"email", "confirm"}},
 			"remind_signer":             {readOnly: false, destructive: false, openWorld: true, descMust: []string{"email", "confirm"}},
 			"resend_signature_request":  {readOnly: false, destructive: false, openWorld: true, descMust: []string{"email", "confirm"}},
@@ -508,6 +509,17 @@ func TestRequestToolsHappyPath(t *testing.T) {
 		detail := callToolJSON[envelope.Envelope](t, sess, "get_signature_request", map[string]any{"id": sentMD.ID})
 		if detail.ID != sentMD.ID || detail.Title != "Consulting Agreement" || len(detail.Events) == 0 {
 			t.Fatalf("unexpected detail: %+v", detail)
+		}
+
+		corrected := callToolJSON[envelope.Envelope](t, sess, "correct_signature_request", map[string]any{
+			"id": sentMD.ID,
+			"correction": map[string]any{
+				"signer": map[string]string{"id": sentMD.Signers[0].ID, "email": "corrected@example.test"},
+				"add_cc": []map[string]string{{"name": "Records", "email": "records@example.test"}},
+			},
+		})
+		if len(corrected.Signers) != 2 || corrected.Signers[0].Email != "corrected@example.test" || corrected.Signers[1].Role != "cc" {
+			t.Fatal("MCP correction did not update the recipients")
 		}
 
 		// 5. cancel_signature_request.

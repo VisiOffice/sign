@@ -81,7 +81,7 @@ func New(d Deps) (*Server, error) {
 		Logger: logger,
 		Instructions: "VisiSign e-signing MCP server. " +
 			"Tools that send real emails to real people (send_signature_request, send_from_template, " +
-			"remind_signer, resend_signature_request, cancel_signature_request) clearly note this in " +
+			"remind_signer, resend_signature_request, correct_signature_request, cancel_signature_request) clearly note this in " +
 			"their descriptions; confirm with the user before calling them. " +
 			"All IDs use prefixed public forms: sr_ (signature requests), sig_ (signers), tmpl_ (templates).",
 	})

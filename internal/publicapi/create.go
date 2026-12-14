@@ -58,6 +58,8 @@ type field struct {
 
 // input is the body of a create or send_with_template request.
 type input struct {
+	CC       []string                   `json:"cc_email_addresses"`
+	NotifyCC bool                       `json:"notify_cc"`
 	Title    string                     `json:"title"`
 	Message  string                     `json:"message"`
 	Content  string                     `json:"content"`
@@ -385,7 +387,7 @@ func (s *Service) sendDraft(ctx context.Context, a actor.Actor, id string, in in
 			return envelope.Envelope{}, err
 		}
 	}
-	return s.envelopes.Send(ctx, a, id, envelope.SendOptions{})
+	return s.envelopes.Send(ctx, a, id, envelope.SendOptions{AddCC: copies(in.CC), NotifyCC: in.NotifyCC})
 }
 
 func (s *Service) sendTemplate(w http.ResponseWriter, r *http.Request, a actor.Actor) error {

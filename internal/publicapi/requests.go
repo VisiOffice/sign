@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -33,6 +34,7 @@ type Signer struct {
 
 // Request is a signature request as v1 presents it, in responses and webhook payloads.
 type Request struct {
+	CC        []string          `json:"cc_email_addresses"`
 	ID        string            `json:"id"`
 	Title     string            `json:"title"`
 	Status    string            `json:"status"` // draft, sent, completed, cancelled or expired
@@ -77,7 +79,7 @@ func (s *Service) present(ctx context.Context, e envelope.Envelope) (Request, er
 	id := strings.TrimPrefix(e.ID, "sr_")
 	r := Request{ID: e.ID, Title: e.Title, Message: e.Message, Order: order(e.Order), CreatedAt: e.CreatedAt.UTC(),
 		ExpiresAt: utc(e.ExpiresAt), FilesURL: "/v1/signature_requests/" + e.ID + "/files", FormData: map[string]string{},
-		Metadata: json.RawMessage("{}"), Signers: []Signer{}}
+		Metadata: json.RawMessage("{}"), Signers: []Signer{}, CC: []string{}}
 	switch e.Status {
 	case "waiting":
 		r.Status = "sent"
@@ -104,12 +106,20 @@ func (s *Service) present(ctx context.Context, e envelope.Envelope) (Request, er
 	}
 	viewed := map[string]*time.Time{}
 	for _, ev := range events {
+		if ev.Action == audit.ActionEnvelopeCorrected && ev.Metadata["new_email"] != nil {
+			sid, _ := ev.Metadata["signer_id"].(string)
+			delete(viewed, sid)
+		}
 		if ev.Action == audit.ActionSignerViewed && ev.Actor.Kind == audit.ActorSigner && viewed[ev.Actor.ID] == nil {
 			viewed[ev.Actor.ID] = utc(&ev.OccurredAt)
 		}
 	}
 	signed := map[string]bool{}
 	for _, p := range e.Signers {
+		if strings.EqualFold(p.Role, "cc") {
+			r.CC = append(r.CC, p.Email)
+			continue
+		}
 		v := Signer{ID: p.ID, Name: p.Name, Email: p.Email, Order: max(p.Order-1, 0), SignedAt: utc(p.SignedAt),
 			ViewedAt: viewed[strings.TrimPrefix(p.ID, "sig_")], Status: "pending"}
 		switch {
@@ -180,6 +190,47 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request, a actor.Actor) er
 		out = append(out, v)
 	}
 	httpx.JSON(w, 200, object{"signature_requests": out, "pagination": p})
+	return nil
+}
+
+func copies(emails []string) []envelope.CopyRecipient {
+	var cc []envelope.CopyRecipient
+	for _, email := range emails {
+		cc = append(cc, envelope.CopyRecipient{Name: email, Email: email})
+	}
+	return cc
+}
+
+func (s *Service) correct(w http.ResponseWriter, r *http.Request, a actor.Actor) error {
+	id, err := requestID(r)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Signer    *envelope.SignerCorrection `json:"signer"`
+		Message   *string                    `json:"message"`
+		ExpiresAt *time.Time                 `json:"expires_at"`
+		CC        []string                   `json:"cc_email_addresses"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, httpx.MaxJSONBody))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&body) != nil {
+		return invalid("Invalid correction.")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return invalid("Invalid correction.")
+	}
+	e, err := s.envelopes.Correct(r.Context(), a, id, envelope.Correction{
+		Signer: body.Signer, Message: body.Message, ExpiresAt: body.ExpiresAt, AddCC: copies(body.CC),
+	})
+	if err != nil {
+		return err
+	}
+	v, err := s.present(r.Context(), e)
+	if err != nil {
+		return err
+	}
+	httpx.JSON(w, 200, object{"signature_request": v})
 	return nil
 }
 

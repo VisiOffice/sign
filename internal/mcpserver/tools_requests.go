@@ -55,6 +55,13 @@ func (s *Server) registerRequestTools() {
 	}, s.handleSendSignatureRequest)
 
 	addTool(s, &mcp.Tool{
+		Name:        "correct_signature_request",
+		Title:       "Correct Signature Request",
+		Description: "Correct an active request on behalf of its sender. A changed email revokes the signer's links and sessions and sends an invitation when their turn begins. Confirm the intended recipients before calling.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: boolPtr(true), OpenWorldHint: boolPtr(true)},
+	}, s.handleCorrectSignatureRequest)
+
+	addTool(s, &mcp.Tool{
 		Name:  "cancel_signature_request",
 		Title: "Cancel Signature Request",
 		Description: "Permanently voids (cancels) a draft or active signature request with the supplied reason. " +
@@ -184,6 +191,7 @@ type fieldArg struct {
 }
 
 type sendSignatureRequestInput struct {
+	NotifyCC      bool        `json:"notify_cc,omitempty" jsonschema:"Email CC recipients a sent notice without a signing link."`
 	Title         string      `json:"title" jsonschema:"Title of the signature request."`
 	Message       string      `json:"message,omitempty" jsonschema:"Optional message included in the signing invitation email."`
 	Signers       []signerArg `json:"signers" jsonschema:"Recipients who will sign (or receive a CC). At least one signing recipient is required."`
@@ -237,6 +245,7 @@ func (s *Server) handleSendSignatureRequest(ctx context.Context, a actor.Actor, 
 		Fields:  &placements,
 	}
 	sendOpts := &envelope.SendOptions{
+		NotifyCC:    in.NotifyCC,
 		AccessCode:  in.AccessCode,
 		ExpiresDays: in.ExpiresInDays,
 	}
@@ -245,6 +254,20 @@ func (s *Server) handleSendSignatureRequest(ctx context.Context, a actor.Actor, 
 		return nil, nil, domainError(err, "document not found")
 	}
 	return nil, env, nil
+}
+
+type correctSignatureRequestInput struct {
+	ID         string              `json:"id" jsonschema:"Signature request ID (sr_...)."`
+	Correction envelope.Correction `json:"correction" jsonschema:"Changes to the signer, message, expiry, or copy recipients."`
+}
+
+func (s *Server) handleCorrectSignatureRequest(ctx context.Context, a actor.Actor, in correctSignatureRequestInput) (*mcp.CallToolResult, any, error) {
+	id, err := parsePublicID(in.ID, "sr_", "signature request")
+	if err != nil {
+		return nil, nil, err
+	}
+	env, err := s.envelopes.Correct(ctx, a, id, in.Correction)
+	return nil, env, domainError(err, "signature request not found")
 }
 
 type cancelSignatureRequestInput struct {

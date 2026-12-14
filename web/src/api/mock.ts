@@ -15,6 +15,7 @@ import {
   type EmailLinkResponse,
   type EnvelopeDetail,
   type EnvelopeField,
+  type CorrectEnvelopeRequest,
   type EnvelopeResponse,
   type EnvelopeSummary,
   type ExchangeSignTokenRequest,
@@ -986,7 +987,7 @@ class MockStore {
     if (!env) {
       throw new ApiError(404, 'not_found', 'Document not found.')
     }
-    return { envelope: structuredClone(env) }
+    return { envelope: { ...structuredClone(env), can_correct: env.status === 'waiting' } }
   }
 
   async updateEnvelope(id: string, req: UpdateEnvelopeRequest): Promise<EnvelopeResponse> {
@@ -1009,6 +1010,7 @@ class MockStore {
         email: s.email,
         order: s.order,
         is_me: s.is_me,
+        role: s.role,
         status: 'pending',
         signed_at: null,
         declined_at: null,
@@ -1047,7 +1049,7 @@ class MockStore {
     if (!env) {
       throw new ApiError(404, 'not_found', 'Document not found.')
     }
-    const validSigners = env.signers.filter((s) => s.email.trim() && s.name.trim())
+    const validSigners = env.signers.filter((s) => s.email.trim() && s.name.trim() && s.role?.toLowerCase() !== 'cc')
     if (validSigners.length === 0) {
       throw new ApiError(400, 'missing_signers', 'Add at least one signer with name and email.')
     }
@@ -1058,13 +1060,14 @@ class MockStore {
     const now = new Date()
     const expires = new Date(now.getTime() + req.expires_in_days * 86_400_000)
     env.status = 'waiting'
+    env.can_correct = true
     env.sent_at = now.toISOString()
     env.expires_at = expires.toISOString()
     env.message = req.message.trim()
     env.has_access_code = Boolean(req.access_code?.trim())
 
     const sorted = [...env.signers].sort((a, b) => a.order - b.order)
-    sorted.forEach((signer, idx) => {
+    sorted.filter((s) => s.role?.toLowerCase() !== 'cc').forEach((signer, idx) => {
       signer.status =
         env.signing_order === 'parallel' || idx === 0 ? 'waiting' : 'pending'
       const token = `mock-${env.id}-${signer.id}`
@@ -1142,6 +1145,23 @@ class MockStore {
       throw new ApiError(409, 'waiting_turn', 'This recipient cannot sign now.')
     }
 
+    const token = this.rotateMockLink(env, signer)
+    this.appendAudit(
+      env,
+      'signer.reminded',
+      this.user.name,
+      this.user.email,
+      `Issued fresh signing link for ${signer.name} (previous link revoked)`,
+    )
+
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : 'http://localhost:5173'
+    return { url: `${origin}/sign/${token}` }
+  }
+
+  private rotateMockLink(env: EnvelopeDetail, signer: Signer) {
     let previous: MockSigningState | undefined
     for (const [tok, st] of this.signingStates.entries()) {
       if (st.envelopeId === env.id && st.signerId === signer.id) {
@@ -1171,19 +1191,40 @@ class MockStore {
       consentedAt: null,
     })
 
-    this.appendAudit(
-      env,
-      'signer.reminded',
-      this.user.name,
-      this.user.email,
-      `Issued fresh signing link for ${signer.name} (previous link revoked)`,
-    )
+    return token
+  }
 
-    const origin =
-      typeof window !== 'undefined' && window.location?.origin
-        ? window.location.origin
-        : 'http://localhost:5173'
-    return { url: `${origin}/sign/${token}` }
+  async correctEnvelope(id: string, req: CorrectEnvelopeRequest): Promise<EnvelopeResponse> {
+    this.requireAuth()
+    const env = this.envelopes.get(id)
+    if (!env || env.status !== 'waiting') throw new ApiError(409, 'invalid_state', 'The document is no longer active.')
+    const signer = env.signers.find((s) => s.id === req.signer?.id)
+    if (req.signer && (!signer || signer.role?.toLowerCase() === 'cc' || !['waiting', 'pending'].includes(signer.status))) {
+      throw new ApiError(409, 'invalid_state', 'Only unsigned signers can be corrected.')
+    }
+    if (req.expires_at && (Date.parse(req.expires_at) <= Date.now() || (env.expires_at && Date.parse(req.expires_at) < Date.parse(env.expires_at)))) {
+      throw new ApiError(400, 'validation_error', 'Choose a later expiry.')
+    }
+    if (req.add_cc?.some((p) => !p.name || !p.email)) throw new ApiError(400, 'validation_error', 'Enter a CC name and email.')
+    if (!Object.keys(req).length) throw new ApiError(400, 'validation_error', 'Provide a change to apply.')
+    if (signer && req.signer) {
+      if (req.signer.name) signer.name = req.signer.name
+      if (req.signer.email && req.signer.email !== signer.email) {
+        signer.email = req.signer.email
+        signer.is_me = false
+        this.rotateMockLink(env, signer)
+      }
+    }
+    if (req.expires_at) env.expires_at = req.expires_at
+    if (req.message !== undefined) env.message = req.message
+    for (const p of req.add_cc ?? []) {
+      env.signers.push({ ...p, id: randomId('cc'), role: 'cc', order: env.signers.length + 1,
+        is_me: false, status: 'pending', signed_at: null, declined_at: null, decline_reason: null })
+    }
+    env.updated_at = new Date().toISOString()
+    env.can_correct = true
+    this.appendAudit(env, 'envelope.corrected', this.user.name, this.user.email, 'Corrected ' + Object.keys(req).join(', '))
+    return { envelope: structuredClone(env) }
   }
 
   async voidEnvelope(id: string, req: VoidEnvelopeRequest): Promise<EnvelopeResponse> {
@@ -1423,7 +1464,7 @@ class MockStore {
     )
 
     // Advance next signer in sequential order or finalize envelope
-    const remaining = env.signers.filter((s) => s.status !== 'signed')
+    const remaining = env.signers.filter((s) => s.status !== 'signed' && s.role?.toLowerCase() !== 'cc')
     if (remaining.length === 0) {
       env.status = 'completed'
       env.completed_at = now

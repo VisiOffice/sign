@@ -318,10 +318,11 @@ function DocumentRow({
   envelope: EnvelopeSummary
   onDelete: () => void
 }) {
-  const signedCount = envelope.signers.filter((s) => s.status === 'signed').length
-  const totalSigners = envelope.signers.length
+  const signers = envelope.signers.filter((s) => s.role?.toLowerCase() !== 'cc')
+  const signedCount = signers.filter((s) => s.status === 'signed').length
+  const totalSigners = signers.length
   const signerNames =
-    envelope.signers
+    signers
       .map((s) => s.name || s.email)
       .filter(Boolean)
       .join(', ') || 'No signers yet'

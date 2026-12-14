@@ -85,6 +85,7 @@ function FieldIcon({ type, className = 'h-3.5 w-3.5' }: { type: FieldType; class
 }
 
 interface EditableSigner {
+  role?: string
   id: string
   name: string
   email: string
@@ -122,6 +123,8 @@ function DocumentEditorPage() {
   const [title, setTitle] = useState('')
   const [signingOrder, setSigningOrder] = useState<SigningOrder>('parallel')
   const [signers, setSigners] = useState<EditableSigner[]>([])
+  const [copies, setCopies] = useState<EditableSigner[]>([])
+  const [notifyCopies, setNotifyCopies] = useState(false)
   const [fields, setFields] = useState<EnvelopeField[]>([])
   const [activeSignerId, setActiveSignerId] = useState<string>('')
   const [selectedFieldId, setSelectedFieldId] = useState<string | null>(null)
@@ -145,14 +148,17 @@ function DocumentEditorPage() {
     const env = envQuery.data.envelope
     setTitle(env.title)
     setSigningOrder(env.signing_order)
+    setCopies(env.signers.filter((s) => s.role?.toLowerCase() === 'cc'))
+    const signing = env.signers.filter((s) => s.role?.toLowerCase() !== 'cc')
     const initialSigners: EditableSigner[] =
-      env.signers.length > 0
-        ? env.signers.map((s: Signer, idx: number) => ({
+      signing.length > 0
+        ? signing.map((s: Signer, idx: number) => ({
             id: s.id,
             name: s.name,
             email: s.email,
             order: s.order || idx + 1,
             is_me: s.is_me,
+            role: s.role,
           }))
         : [
             {
@@ -185,7 +191,8 @@ function DocumentEditorPage() {
   const buildUpdatePayload = () => ({
     title,
     signing_order: signingOrder,
-    signers: signers.map((s, idx) => ({
+    signers: [...signers, ...copies].map((s, idx) => ({
+      role: s.role,
       id: s.id,
       name: s.name,
       email: s.email,
@@ -205,6 +212,10 @@ function DocumentEditorPage() {
         height: rect.height,
         required: f.required,
         label: f.label,
+        role: f.role,
+        default_value: f.default_value,
+        validation_pattern: f.validation_pattern,
+        mapping_key: f.mapping_key,
       }
     }),
   })
@@ -227,6 +238,7 @@ function DocumentEditorPage() {
       await api.updateEnvelope(id, buildUpdatePayload())
       return api.sendEnvelope(id, {
         message: sendMessage,
+        notify_cc: notifyCopies,
         access_code: useAccessCode ? accessCode.trim() : undefined,
         expires_in_days: expiresInDays,
       })
@@ -434,6 +446,11 @@ function DocumentEditorPage() {
       setMobilePanel('left')
       return
     }
+    if (copies.some((p) => !p.name.trim() || !p.email.trim())) {
+      notify('Enter a name and email for each CC recipient.', 'error')
+      setMobilePanel('left')
+      return
+    }
     if (fields.length === 0) {
       notify('Place at least one field on the document before sending.', 'error')
       return
@@ -614,6 +631,39 @@ function DocumentEditorPage() {
             )
           })}
         </div>
+      </section>
+
+      <section className="p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">CC recipients</h2>
+          <Button size="sm" variant="secondary" aria-label="Add CC recipient" onClick={() => {
+            setCopies([...copies, { id: makeTempId('cc'), name: '', email: '', role: 'cc', order: 0, is_me: false }])
+            setDirty(true)
+          }}>
+            <Plus className="h-3.5 w-3.5" /> Add
+          </Button>
+        </div>
+        <p className="text-xs text-[var(--text-muted)]">Receive the signed PDF and certificate.</p>
+        {copies.map((copy, i) => (
+          <div key={copy.id} className="space-y-2 rounded-xl border border-[var(--border-default)] p-2.5">
+            <div className="flex justify-between items-center text-xs">
+              CC {i + 1}
+              <button type="button" aria-label={`Remove CC recipient ${i + 1}`} onClick={() => {
+                setCopies(copies.filter((p) => p.id !== copy.id))
+                setDirty(true)
+              }}><Trash2 className="h-3.5 w-3.5" /></button>
+            </div>
+            {(['name', 'email'] as const).map((field) => (
+              <Input key={field} aria-label={`CC ${i + 1} ${field}`}
+                type={field === 'email' ? 'email' : 'text'}
+                placeholder={field === 'email' ? 'email@example.com' : 'Full name'}
+                value={copy[field]} onChange={(event) => {
+                  setCopies(copies.map((p) => p.id === copy.id ? { ...p, [field]: event.target.value } : p))
+                  setDirty(true)
+                }} />
+            ))}
+          </div>
+        ))}
       </section>
 
       {/* Field Palette */}
@@ -954,6 +1004,13 @@ function DocumentEditorPage() {
           </div>
 
           <div>
+            {copies.length > 0 && <div className="mb-4 space-y-2 text-sm">
+              <p>CC: {copies.map((p) => p.email).join(', ')}</p>
+              <label className="flex gap-2 items-center">
+                <input type="checkbox" checked={notifyCopies} onChange={(e) => setNotifyCopies(e.target.checked)} />
+                Notify CC recipients when sent
+              </label>
+            </div>}
             <FieldLabel htmlFor="send-message">Message to signers</FieldLabel>
             <Textarea
               id="send-message"

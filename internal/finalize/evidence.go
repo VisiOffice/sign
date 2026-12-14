@@ -76,7 +76,7 @@ func certificateData(ctx context.Context, tx *store.Tx, id, signedSHA string, pr
 		d.CompletedAt = last
 	}
 
-	rows, err := tx.QueryContext(ctx, `SELECT id,name,email,status,signed_at,consent_text FROM signers
+	rows, err := tx.QueryContext(ctx, `SELECT id,name,email,CASE WHEN lower(role)='cc' THEN 'CC recipient' ELSE status END,signed_at,consent_text FROM signers
 		WHERE envelope_id=? ORDER BY order_index,id`, id)
 	if err != nil {
 		return d, "", err
@@ -126,6 +126,12 @@ func certificateData(ctx context.Context, tx *store.Tx, id, signedSHA string, pr
 		if i, ok := index[signerID]; ok {
 			signer := &d.Signers[i]
 			switch e.Action {
+			case audit.ActionEnvelopeCorrected:
+				if e.Metadata["new_email"] != nil {
+					// Prior events remain in the trail, but belong to the former recipient.
+					signer.VerificationMethod, signer.IP, signer.UserAgent = "", "", ""
+					signer.ConsentAt = signer.SignedAt
+				}
 			case audit.ActionSignerVerified:
 				method, _ := e.Metadata["method"].(string)
 				success, _ := e.Metadata["success"].(bool)

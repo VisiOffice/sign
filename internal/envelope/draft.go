@@ -349,8 +349,8 @@ func ready(ctx context.Context, tx *store.Tx, e Envelope) error {
 	participants := 0
 	unsigned := false
 	for i, s := range signers {
-		if s.Name == "" || !validEmail(s.Email) {
-			return ValidationError("each recipient needs a name and a valid email")
+		if err := validateRecipient(s.Name, s.Email); err != nil {
+			return err
 		}
 		if e.Order == "sequential" && s.Order != i+1 {
 			return ValidationError("sequential order must run from 1 to the number of recipients")
@@ -379,14 +379,21 @@ func ready(ctx context.Context, tx *store.Tx, e Envelope) error {
 // SendOptions configures sending a draft. A nil member keeps the draft's message, sets no
 // access code, and keeps the draft's expiry (14 days when it has none).
 type SendOptions struct {
-	Message     *string `json:"message"`
-	AccessCode  *string `json:"access_code"`
-	ExpiresDays *int    `json:"expires_in_days"`
+	AddCC       []CopyRecipient `json:"add_cc,omitempty"`
+	NotifyCC    bool            `json:"notify_cc,omitempty"`
+	Message     *string         `json:"message"`
+	AccessCode  *string         `json:"access_code"`
+	ExpiresDays *int            `json:"expires_in_days"`
 }
 
 func sendDraft(ctx context.Context, tx *store.Tx, a actor.Actor, e Envelope, req SendOptions) error {
 	if e.Status != "draft" {
 		return StateError("only a draft can be sent")
+	}
+	for _, recipient := range req.AddCC {
+		if _, err := addCopy(ctx, tx, e.ID, recipient); err != nil {
+			return err
+		}
 	}
 	if err := ready(ctx, tx, e); err != nil {
 		return err
@@ -428,6 +435,11 @@ func sendDraft(ctx context.Context, tx *store.Tx, a actor.Actor, e Envelope, req
 	}
 	if err := record(ctx, tx, e.ID, audit.ActionEnvelopeSent, caller(a), map[string]any{"document_sha256": e.SHA, "document_version_id": e.VersionID}); err != nil {
 		return err
+	}
+	if req.NotifyCC {
+		if err := notifyCopies(ctx, tx, e); err != nil {
+			return err
+		}
 	}
 	return enqueue(ctx, tx, e.ID, "envelope.notify_signers")
 }

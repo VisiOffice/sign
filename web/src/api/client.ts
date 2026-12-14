@@ -13,6 +13,7 @@ import {
   type EmailCodeSendResponse,
   type EmailLinkRequest,
   type EmailLinkResponse,
+  type CorrectEnvelopeRequest,
   type EnvelopeResponse,
   type ExchangeSignTokenRequest,
   type InviteMemberRequest,
@@ -199,6 +200,14 @@ export const api = {
     if (isMockApi) return mockStore.updateEnvelope(id, req)
     return requestJson(`/api/envelopes/${encodeURIComponent(id)}`, {
       method: 'PATCH',
+      body: JSON.stringify(req),
+    })
+  },
+
+  correctEnvelope(id: string, req: CorrectEnvelopeRequest): Promise<EnvelopeResponse> {
+    if (isMockApi) return mockStore.correctEnvelope(id, req)
+    return requestJson(`/api/envelopes/${encodeURIComponent(id)}/correct`, {
+      method: 'POST',
       body: JSON.stringify(req),
     })
   },

@@ -42,6 +42,7 @@ Every error has the shape `{"error":{"type":…,"message":…}}`; validation err
 | POST   | `/v1/signature_requests`                                             |
 | POST   | `/v1/signature_requests/send_with_template`                          |
 | GET    | `/v1/signature_requests/{id}`                                        |
+| POST   | `/v1/signature_requests/{id}/correct`                                |
 | POST   | `/v1/signature_requests/{id}/cancel`                                 |
 | POST   | `/v1/signature_requests/{id}/remind` (`{"email_address": …}`)        |
 | GET    | `/v1/signature_requests/{id}/files` (the signed PDF)                 |
@@ -66,6 +67,45 @@ placed in PDF points from the top left of the page (`page`, `x`, `y`, `width`, `
 `import_fields: true` turns the PDF's form fields into fields; `test_mode: true` stamps every page
 "TEST DOCUMENT - NON-BINDING". `metadata` (a JSON object, at most 16 KB) is returned on every
 read and in webhooks.
+
+## CC recipients
+
+Create and `send_with_template` accept `cc_email_addresses`, an array of email strings.
+Create, get and list responses return those addresses in the same field. Use the draft editor
+to give a CC recipient a display name. For an address supplied through v1, the address also
+serves as its display name.
+
+CC recipients appear on the completion certificate. They receive the signed PDF and certificate
+with the same attachment limits and recipient-specific download links as signers. Set
+`"notify_cc": true` on send to email them a notice when signing starts. CC recipients never
+receive signing links.
+
+## Correcting a sent request
+
+Call `POST /v1/signature_requests/{id}/correct` with the properties you want to change.
+For example, this changes an unsigned signer's email and adds a CC recipient in one operation.
+
+```json
+{
+  "signer": {"id": "sig_…", "email": "buyer@example.com"},
+  "cc_email_addresses": ["records@example.com"]
+}
+```
+
+A correction can change one unsigned signer's `name` or `email`, edit the envelope `message`,
+set or extend `expires_at` (RFC 3339), and append CC addresses. Each correction requires the
+request to be active and the API key to act for its sender. Success returns the updated
+`signature_request`. If any change fails, the whole correction rolls back.
+
+Changing an email immediately revokes the previous signing link and sessions. The new
+recipient supplies their own consent and field values. They receive a fresh invitation when
+it is their turn, including when the original recipient used URL delivery. Extending the
+envelope deadline preserves the expiry of already issued links. Use a reminder to deliver
+a fresh link when needed.
+
+Each correction adds an `envelope.corrected` event to the audit trail. Document contents,
+field placements and completed signatures are sealed after sending. Void and resend to
+change the document or its fields.
 
 ## Delivering signing links
 

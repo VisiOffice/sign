@@ -16,7 +16,7 @@ import {
   Shield,
 } from 'lucide-react'
 import { api, apiFeatures, isMockApi } from '@/api/client'
-import { ApiError, type Signer } from '@/api/types'
+import { ApiError, type CorrectEnvelopeRequest, type EnvelopeDetail, type Signer } from '@/api/types'
 import { downloadPdfBytes, formatDateTime } from '@/lib/format'
 import { PdfDocumentViewer } from '@/components/pdf/PdfDocumentViewer'
 import { CopyField } from '@/components/settings/CopyField'
@@ -26,6 +26,8 @@ import {
   Dialog,
   EnvelopeStatusBadge,
   FieldLabel,
+  Input,
+  Select,
   SignerStatusBadge,
   Spinner,
   Textarea,
@@ -41,6 +43,7 @@ function DocumentDetailPage() {
   const queryClient = useQueryClient()
   const { notify } = useToast()
 
+  const [correctOpen, setCorrectOpen] = useState(false)
   const [voidOpen, setVoidOpen] = useState(false)
   const [voidReason, setVoidReason] = useState('')
   const [showPreview, setShowPreview] = useState(false)
@@ -149,7 +152,9 @@ function DocumentDetailPage() {
   }
 
   const env = envQuery.data.envelope
-  const signedCount = env.signers.filter((s) => s.status === 'signed').length
+  const copies = env.signers.filter((s) => s.role?.toLowerCase() === 'cc')
+  const signers = env.signers.filter((s) => s.role?.toLowerCase() !== 'cc')
+  const signedCount = signers.filter((s) => s.status === 'signed').length
 
   return (
     <div className="space-y-6">
@@ -192,6 +197,9 @@ function DocumentDetailPage() {
 
             {env.status === 'waiting' && (
               <>
+                {env.can_correct && <Button variant="secondary" onClick={() => setCorrectOpen(true)}>
+                  <PenLine className="h-4 w-4" /> Correct
+                </Button>}
                 {apiFeatures.remind && (
                   <Button
                     variant="secondary"
@@ -291,7 +299,7 @@ function DocumentDetailPage() {
           <Card className="p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold">
-                Signers ({signedCount}/{env.signers.length})
+                Signers ({signedCount}/{signers.length})
               </h2>
               <span className="text-xs text-[var(--text-muted)]">
                 {env.signing_order === 'sequential' ? 'One at a time' : 'Everyone at once'}
@@ -299,7 +307,7 @@ function DocumentDetailPage() {
             </div>
 
             <ul className="divide-y divide-[var(--border-default)]">
-              {env.signers.map((signer) => (
+              {signers.map((signer) => (
                 <li key={signer.id} className="py-3 first:pt-0 last:pb-0 space-y-1.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -372,6 +380,12 @@ function DocumentDetailPage() {
                 </li>
               ))}
             </ul>
+            {copies.length > 0 && <div className="space-y-2 border-t border-[var(--border-default)] pt-3">
+              <h2 className="text-sm font-semibold">CC recipients</h2>
+              {copies.map((p) => <div key={p.id} className="text-sm">{p.name}
+                <p className="text-xs text-[var(--text-muted)]">{p.email}</p>
+              </div>)}
+            </div>}
           </Card>
 
           <Card className="p-5 space-y-3">
@@ -516,6 +530,8 @@ function DocumentDetailPage() {
           ))}
       </Dialog>
 
+      {correctOpen && <CorrectionDialog env={env} onClose={() => setCorrectOpen(false)} />}
+
       <Dialog
         open={voidOpen}
         onClose={() => setVoidOpen(false)}
@@ -551,5 +567,77 @@ function DocumentDetailPage() {
         </form>
       </Dialog>
     </div>
+  )
+}
+
+function CorrectionDialog({ env, onClose }: { env: EnvelopeDetail; onClose: () => void }) {
+  const queryClient = useQueryClient()
+  const { notify } = useToast()
+  const eligible = env.signers.filter((s) => s.role?.toLowerCase() !== 'cc' && (s.status === 'waiting' || s.status === 'pending'))
+  const [id, setId] = useState(eligible[0]?.id ?? '')
+  const recipient = eligible.find((s) => s.id === id)
+  const mutation = useMutation({
+    mutationFn: (updates: CorrectEnvelopeRequest) => api.correctEnvelope(env.id, updates),
+    onSuccess: (response) => {
+      queryClient.setQueryData(['envelope', env.id], response)
+      void queryClient.invalidateQueries({ queryKey: ['envelopes'] })
+      notify('Corrections saved', 'success')
+      onClose()
+    },
+  })
+  return (
+    <Dialog open onClose={onClose} title="Correct document"
+      description="The PDF and fields are fixed after sending. To change them, void this document and resend.">
+      <form className="space-y-4" onSubmit={(event) => {
+        event.preventDefault()
+        const form = new FormData(event.currentTarget)
+        const value = (key: string) => String(form.get(key) ?? '')
+        const changes: CorrectEnvelopeRequest = {}
+        if (recipient) {
+          const name = value('name').trim()
+          const email = value('email').trim()
+          if (name !== recipient.name || email !== recipient.email) {
+            changes.signer = { id, name: name !== recipient.name ? name : undefined, email: email !== recipient.email ? email : undefined }
+          }
+        }
+        if (value('message') !== env.message) changes.message = value('message')
+        if (value('expiry')) changes.expires_at = new Date(value('expiry')).toISOString()
+        if (value('ccName') || value('ccEmail')) {
+          changes.add_cc = [{ name: value('ccName').trim(), email: value('ccEmail').trim() }]
+        }
+        mutation.mutate(changes)
+      }}>
+        {recipient && <fieldset className="space-y-2" key={id}>
+          <legend className="text-sm font-medium">Unsigned signer</legend>
+          {eligible.length > 1 && <Select aria-label="Signer to correct" value={id} onChange={(e) => setId(e.target.value)}>
+            {eligible.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.email})</option>)}
+          </Select>}
+          <FieldLabel htmlFor="correct-name">Name</FieldLabel>
+          <Input id="correct-name" name="name" defaultValue={recipient.name} required />
+          <FieldLabel htmlFor="correct-email">Email</FieldLabel>
+          <Input id="correct-email" name="email" type="email" defaultValue={recipient.email} required />
+          <p className="text-xs text-[var(--text-muted)]">Changing the email closes existing signing sessions and sends a fresh invitation when this signer’s turn begins.</p>
+        </fieldset>}
+        <div>
+          <FieldLabel htmlFor="correct-message">Message to signers</FieldLabel>
+          <Textarea id="correct-message" name="message" defaultValue={env.message} rows={2} />
+        </div>
+        <div>
+          <FieldLabel htmlFor="correct-expiry">Extend expiry (local time)</FieldLabel>
+          <Input id="correct-expiry" name="expiry" type="datetime-local" />
+          {env.expires_at && <p className="mt-1 text-xs text-[var(--text-muted)]">Current expiry: {formatDateTime(env.expires_at)}</p>}
+        </div>
+        <fieldset className="space-y-2">
+          <legend className="text-sm font-medium">Add a CC recipient</legend>
+          <Input aria-label="New CC name" name="ccName" placeholder="Full name" />
+          <Input aria-label="New CC email" type="email" name="ccEmail" placeholder="email@example.com" />
+        </fieldset>
+        {mutation.isError && <p role="alert" className="text-sm text-[var(--danger-text)]">{mutation.error.message}</p>}
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" type="button" onClick={onClose}>Cancel</Button>
+          <Button type="submit" variant="primary" loading={mutation.isPending}>Save corrections</Button>
+        </div>
+      </form>
+    </Dialog>
   )
 }

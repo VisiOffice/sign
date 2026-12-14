@@ -182,6 +182,7 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	handle("POST /v1/signature_requests", s.create)
 	handle("POST /v1/signature_requests/send_with_template", s.sendTemplate)
 	handle("GET /v1/signature_requests/{id}", s.get)
+	handle("POST /v1/signature_requests/{id}/correct", s.correct)
 	handle("POST /v1/signature_requests/{id}/cancel", s.cancel)
 	handle("POST /v1/signature_requests/{id}/remind", s.remind)
 	handle("GET /v1/signature_requests/{id}/files", s.download)
