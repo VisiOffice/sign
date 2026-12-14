@@ -1,0 +1,323 @@
+import { mockStore } from './mock'
+import {
+  ApiError,
+  type AcceptConsentRequest,
+  type ApiErrorPayload,
+  type AuthOptionsResponse,
+  type CompleteSigningRequest,
+  type DeclineSigningRequest,
+  type DocumentTab,
+  type EmailLinkRequest,
+  type EmailLinkResponse,
+  type EnvelopeResponse,
+  type ExchangeSignTokenRequest,
+  type InviteMemberRequest,
+  type ListEnvelopesResponse,
+  type ListMembersResponse,
+  type MemberResponse,
+  type MeResponse,
+  type PasskeyChallengeResponse,
+  type PasskeyFinishRequest,
+  type RemindEnvelopeRequest,
+  type RemindEnvelopeResponse,
+  type SendEnvelopeRequest,
+  type SetupRequest,
+  type SetupResponse,
+  type SigningSessionResponse,
+  type UpdateEnvelopeRequest,
+  type UpdateMemberRequest,
+  type UpdateOrganisationRequest,
+  type UpdateOrganisationResponse,
+  type UpdateProfileRequest,
+  type UpdateProfileResponse,
+  type VerifyAccessCodeRequest,
+  type VoidEnvelopeRequest,
+} from './types'
+
+export const isMockApi = import.meta.env.VITE_MOCK_API === '1'
+
+async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers)
+  headers.set('Accept', 'application/json')
+  if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+
+  const res = await fetch(path, {
+    ...init,
+    credentials: 'include',
+    headers,
+  })
+
+  if (!res.ok) {
+    let code = 'request_failed'
+    let message = `Request failed (${res.status})`
+    try {
+      const payload = (await res.json()) as Partial<ApiErrorPayload>
+      if (payload.error?.code) code = payload.error.code
+      if (payload.error?.message) message = payload.error.message
+    } catch {
+      // Non-JSON error body
+    }
+    throw new ApiError(res.status, code, message)
+  }
+
+  if (res.status === 204) {
+    return undefined as T
+  }
+  return (await res.json()) as T
+}
+
+async function requestBytes(path: string): Promise<Uint8Array> {
+  const res = await fetch(path, {
+    credentials: 'include',
+    headers: { Accept: 'application/pdf' },
+  })
+  if (!res.ok) {
+    throw new ApiError(res.status, 'download_failed', `Failed to load PDF (${res.status})`)
+  }
+  return new Uint8Array(await res.arrayBuffer())
+}
+
+export const api = {
+  // --- Auth & Setup ---
+  getAuthOptions(): Promise<AuthOptionsResponse> {
+    if (isMockApi) return mockStore.getAuthOptions()
+    return requestJson('/api/auth/options')
+  },
+
+  getMe(): Promise<MeResponse> {
+    if (isMockApi) return mockStore.getMe()
+    return requestJson('/api/auth/me')
+  },
+
+  completeSetup(req: SetupRequest): Promise<SetupResponse> {
+    if (isMockApi) return mockStore.completeSetup(req)
+    return requestJson('/api/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    })
+  },
+
+  beginPasskeyRegistration(): Promise<PasskeyChallengeResponse> {
+    if (isMockApi) return mockStore.beginPasskeyRegistration()
+    return requestJson('/api/auth/passkey/register/begin', { method: 'POST' })
+  },
+
+  finishPasskeyRegistration(req: PasskeyFinishRequest): Promise<{ ok: boolean }> {
+    if (isMockApi) return mockStore.finishPasskeyRegistration(req)
+    return requestJson('/api/auth/passkey/register/finish', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    })
+  },
+
+  async loginWithPasskey(): Promise<MeResponse> {
+    if (isMockApi) return mockStore.loginWithPasskey()
+    const challenge = await requestJson<PasskeyChallengeResponse>(
+      '/api/auth/passkey/login/begin',
+      { method: 'POST' },
+    )
+    return requestJson('/api/auth/passkey/login/finish', {
+      method: 'POST',
+      body: JSON.stringify({ challenge: challenge.challenge }),
+    })
+  },
+
+  sendEmailSignInLink(req: EmailLinkRequest): Promise<EmailLinkResponse> {
+    if (isMockApi) return mockStore.sendEmailSignInLink(req)
+    return requestJson('/api/auth/email-link', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    })
+  },
+
+  async startOidcLogin(providerId: string): Promise<MeResponse | null> {
+    if (isMockApi) return mockStore.loginWithOidc(providerId)
+    window.location.assign(`/api/auth/oidc/${encodeURIComponent(providerId)}/start`)
+    return null
+  },
+
+  logout(): Promise<void> {
+    if (isMockApi) return mockStore.logout()
+    return requestJson('/api/auth/logout', { method: 'POST' })
+  },
+
+  // --- Envelopes ---
+  listEnvelopes(tab: DocumentTab, q: string): Promise<ListEnvelopesResponse> {
+    if (isMockApi) return mockStore.listEnvelopes(tab, q)
+    const params = new URLSearchParams({ tab })
+    if (q.trim()) params.set('q', q.trim())
+    return requestJson(`/api/envelopes?${params.toString()}`)
+  },
+
+  createEnvelope(file: File, title?: string): Promise<EnvelopeResponse> {
+    if (isMockApi) return mockStore.createEnvelope(file, title)
+    const form = new FormData()
+    form.set('file', file)
+    if (title?.trim()) form.set('title', title.trim())
+    return requestJson('/api/envelopes', {
+      method: 'POST',
+      body: form,
+    })
+  },
+
+  getEnvelope(id: string): Promise<EnvelopeResponse> {
+    if (isMockApi) return mockStore.getEnvelope(id)
+    return requestJson(`/api/envelopes/${encodeURIComponent(id)}`)
+  },
+
+  updateEnvelope(id: string, req: UpdateEnvelopeRequest): Promise<EnvelopeResponse> {
+    if (isMockApi) return mockStore.updateEnvelope(id, req)
+    return requestJson(`/api/envelopes/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(req),
+    })
+  },
+
+  sendEnvelope(id: string, req: SendEnvelopeRequest): Promise<EnvelopeResponse> {
+    if (isMockApi) return mockStore.sendEnvelope(id, req)
+    return requestJson(`/api/envelopes/${encodeURIComponent(id)}/send`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    })
+  },
+
+  remindEnvelope(id: string, req: RemindEnvelopeRequest = {}): Promise<RemindEnvelopeResponse> {
+    if (isMockApi) return mockStore.remindEnvelope(id, req)
+    return requestJson(`/api/envelopes/${encodeURIComponent(id)}/remind`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    })
+  },
+
+  voidEnvelope(id: string, req: VoidEnvelopeRequest): Promise<EnvelopeResponse> {
+    if (isMockApi) return mockStore.voidEnvelope(id, req)
+    return requestJson(`/api/envelopes/${encodeURIComponent(id)}/void`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    })
+  },
+
+  deleteEnvelope(id: string): Promise<void> {
+    if (isMockApi) return mockStore.deleteEnvelope(id)
+    return requestJson(`/api/envelopes/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    })
+  },
+
+  getEnvelopePdf(
+    id: string,
+    variant: 'original' | 'signed' | 'certificate' = 'original',
+  ): Promise<Uint8Array> {
+    if (isMockApi) return mockStore.getEnvelopePdf(id, variant)
+    return requestBytes(
+      `/api/envelopes/${encodeURIComponent(id)}/document?variant=${variant}`,
+    )
+  },
+
+  // --- Signing Flow ---
+  exchangeSignToken(req: ExchangeSignTokenRequest): Promise<SigningSessionResponse> {
+    if (isMockApi) return mockStore.exchangeSignToken(req)
+    return requestJson('/api/sign/exchange', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    })
+  },
+
+  getSigningSession(): Promise<SigningSessionResponse> {
+    if (isMockApi) return mockStore.getSigningSession()
+    return requestJson('/api/sign/session')
+  },
+
+  getSigningDocumentPdf(): Promise<Uint8Array> {
+    if (isMockApi) return mockStore.getSigningDocumentPdf()
+    return requestBytes('/api/sign/document')
+  },
+
+  verifyAccessCode(req: VerifyAccessCodeRequest): Promise<SigningSessionResponse> {
+    if (isMockApi) return mockStore.verifyAccessCode(req)
+    return requestJson('/api/sign/verify-access-code', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    })
+  },
+
+  acceptConsent(req: AcceptConsentRequest): Promise<SigningSessionResponse> {
+    if (isMockApi) return mockStore.acceptConsent(req)
+    return requestJson('/api/sign/consent', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    })
+  },
+
+  completeSigning(req: CompleteSigningRequest): Promise<SigningSessionResponse> {
+    if (isMockApi) return mockStore.completeSigning(req)
+    return requestJson('/api/sign/complete', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    })
+  },
+
+  declineSigning(req: DeclineSigningRequest): Promise<SigningSessionResponse> {
+    if (isMockApi) return mockStore.declineSigning(req)
+    return requestJson('/api/sign/decline', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    })
+  },
+
+  async downloadSigningPdf(variant: 'signed' | 'certificate'): Promise<Uint8Array> {
+    if (isMockApi) {
+      const envId = mockStore.getActiveSigningEnvelopeId()
+      if (!envId) throw new ApiError(404, 'not_found', 'Document not found.')
+      return mockStore.getEnvelopePdf(envId, variant)
+    }
+    return requestBytes(`/api/sign/document?variant=${variant}`)
+  },
+
+  // --- Settings ---
+  updateProfile(req: UpdateProfileRequest): Promise<UpdateProfileResponse> {
+    if (isMockApi) return mockStore.updateProfile(req)
+    return requestJson('/api/settings/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(req),
+    })
+  },
+
+  updateOrganisation(req: UpdateOrganisationRequest): Promise<UpdateOrganisationResponse> {
+    if (isMockApi) return mockStore.updateOrganisation(req)
+    return requestJson('/api/settings/organisation', {
+      method: 'PATCH',
+      body: JSON.stringify(req),
+    })
+  },
+
+  listMembers(): Promise<ListMembersResponse> {
+    if (isMockApi) return mockStore.listMembers()
+    return requestJson('/api/settings/members')
+  },
+
+  inviteMember(req: InviteMemberRequest): Promise<MemberResponse> {
+    if (isMockApi) return mockStore.inviteMember(req)
+    return requestJson('/api/settings/members/invite', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    })
+  },
+
+  updateMember(id: string, req: UpdateMemberRequest): Promise<MemberResponse> {
+    if (isMockApi) return mockStore.updateMember(id, req)
+    return requestJson(`/api/settings/members/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(req),
+    })
+  },
+
+  removeMember(id: string): Promise<void> {
+    if (isMockApi) return mockStore.removeMember(id)
+    return requestJson(`/api/settings/members/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    })
+  },
+}

@@ -1,0 +1,128 @@
+import { useEffect } from 'react'
+import {
+  Link,
+  Outlet,
+  createFileRoute,
+  useNavigate,
+  useRouterState,
+} from '@tanstack/react-router'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { FileText, LogOut, Settings } from 'lucide-react'
+import { api } from '@/api/client'
+import { useTheme } from '@/lib/theme'
+import { BrandMark, Button, Spinner, ThemeToggle } from '@/components/ui'
+
+export const Route = createFileRoute('/_app')({
+  component: AppShell,
+})
+
+function AppShell() {
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const { setBrandColor } = useTheme()
+  const pathname = useRouterState({ select: (s) => s.location.pathname })
+
+  const meQuery = useQuery({
+    queryKey: ['auth', 'me'],
+    queryFn: () => api.getMe(),
+  })
+
+  useEffect(() => {
+    if (meQuery.isError) {
+      void navigate({ to: '/signin', replace: true })
+    }
+  }, [meQuery.isError, navigate])
+
+  useEffect(() => {
+    if (meQuery.data?.organisation.brand_color) {
+      setBrandColor(meQuery.data.organisation.brand_color)
+    }
+    return () => setBrandColor(null)
+  }, [meQuery.data?.organisation.brand_color, setBrandColor])
+
+  const logoutMutation = useMutation({
+    mutationFn: () => api.logout(),
+    onSuccess: () => {
+      queryClient.clear()
+      void navigate({ to: '/signin', replace: true })
+    },
+  })
+
+  if (meQuery.isLoading) {
+    return (
+      <div className="min-h-dvh flex items-center justify-center">
+        <Spinner label="Loading workspace…" />
+      </div>
+    )
+  }
+
+  if (!meQuery.data) return null
+
+  const { user, organisation } = meQuery.data
+  const isEditorRoute = pathname.endsWith('/edit')
+
+  if (isEditorRoute) {
+    return <Outlet />
+  }
+
+  const navLinkClass = (active: boolean) =>
+    `inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+      active
+        ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)]'
+        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+    }`
+
+  return (
+    <div className="min-h-dvh flex flex-col">
+      <header className="sticky top-0 z-30 border-b border-[var(--border-default)] bg-[var(--bg-surface)]/95 backdrop-blur">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
+          <div className="flex items-center gap-6">
+            <Link to="/documents" className="focus:outline-none">
+              <BrandMark
+                name={organisation.name || 'VisiSign'}
+                logoDataUrl={organisation.logo_data_url}
+              />
+            </Link>
+            <nav aria-label="Primary" className="flex items-center gap-1">
+              <Link
+                to="/documents"
+                className={navLinkClass(pathname.startsWith('/documents'))}
+              >
+                <FileText className="h-4 w-4" />
+                <span>Documents</span>
+              </Link>
+              <Link
+                to="/settings"
+                className={navLinkClass(pathname.startsWith('/settings'))}
+              >
+                <Settings className="h-4 w-4" />
+                <span>Settings</span>
+              </Link>
+            </nav>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="hidden md:inline text-xs text-[var(--text-muted)] truncate max-w-[180px]">
+              {user.name}
+            </span>
+            <ThemeToggle />
+            <Button
+              variant="ghost"
+              size="sm"
+              loading={logoutMutation.isPending}
+              onClick={() => logoutMutation.mutate()}
+              title="Sign out"
+            >
+              <LogOut className="h-4 w-4" />
+              <span className="hidden sm:inline">Sign out</span>
+            </Button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 sm:py-8">
+        <Outlet />
+      </main>
+    </div>
+  )
+}
