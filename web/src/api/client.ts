@@ -10,6 +10,7 @@ import {
   type CreateApiKeyResponse,
   type DeclineSigningRequest,
   type DocumentTab,
+  type EmailCodeSendResponse,
   type EmailLinkRequest,
   type EmailLinkResponse,
   type EnvelopeResponse,
@@ -30,7 +31,9 @@ import {
   type SendEnvelopeRequest,
   type SetupRequest,
   type SetupResponse,
+  type SignerLinkResponse,
   type SigningSessionResponse,
+  type TransferOwnershipRequest,
   type UpdateEnvelopeRequest,
   type UpdateMemberRequest,
   type UpdateOrganisationRequest,
@@ -38,6 +41,7 @@ import {
   type UpdateProfileRequest,
   type UpdateProfileResponse,
   type VerifyAccessCodeRequest,
+  type VerifyEmailCodeRequest,
   type VoidEnvelopeRequest,
 } from './types'
 
@@ -49,7 +53,7 @@ export const isMockApi = import.meta.env.VITE_MOCK_API === '1'
  */
 export const apiFeatures = {
   /** POST /api/envelopes/:id/remind */
-  remind: isMockApi,
+  remind: true,
   /** PATCH /api/settings/profile */
   profileEdit: true,
   /** GET/PATCH /api/settings/organisation */
@@ -215,6 +219,14 @@ export const api = {
     })
   },
 
+  createSignerLink(id: string, signerId: string): Promise<SignerLinkResponse> {
+    if (isMockApi) return mockStore.createSignerLink(id, signerId)
+    return requestJson(
+      `/api/envelopes/${encodeURIComponent(id)}/signers/${encodeURIComponent(signerId)}/link`,
+      { method: 'POST' },
+    )
+  },
+
   voidEnvelope(id: string, req: VoidEnvelopeRequest): Promise<EnvelopeResponse> {
     if (isMockApi) return mockStore.voidEnvelope(id, req)
     return requestJson(`/api/envelopes/${encodeURIComponent(id)}/void`, {
@@ -235,9 +247,14 @@ export const api = {
     variant: 'original' | 'signed' | 'certificate' = 'original',
   ): Promise<Uint8Array> {
     if (isMockApi) return mockStore.getEnvelopePdf(id, variant)
-    return requestBytes(
-      `/api/envelopes/${encodeURIComponent(id)}/document?variant=${variant}`,
-    )
+    const encodedId = encodeURIComponent(id)
+    if (variant === 'signed') {
+      return requestBytes(`/api/envelopes/${encodedId}/signed.pdf`)
+    }
+    if (variant === 'certificate') {
+      return requestBytes(`/api/envelopes/${encodedId}/certificate.pdf`)
+    }
+    return requestBytes(`/api/envelopes/${encodedId}/document`)
   },
 
   // --- Signing Flow ---
@@ -268,6 +285,19 @@ export const api = {
     })
   },
 
+  requestEmailCode(): Promise<EmailCodeSendResponse> {
+    if (isMockApi) return mockStore.requestEmailCode()
+    return requestJson('/api/sign/email-code', { method: 'POST' })
+  },
+
+  verifyEmailCode(req: VerifyEmailCodeRequest): Promise<SigningSessionResponse> {
+    if (isMockApi) return mockStore.verifyEmailCode(req)
+    return requestJson('/api/sign/email-code', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    })
+  },
+
   acceptConsent(req: AcceptConsentRequest): Promise<SigningSessionResponse> {
     if (isMockApi) return mockStore.acceptConsent(req)
     return requestJson('/api/sign/consent', {
@@ -292,13 +322,19 @@ export const api = {
     })
   },
 
-  async downloadSigningPdf(variant: 'signed' | 'certificate'): Promise<Uint8Array> {
+  async downloadSigningPdf(
+    variant: 'signed' | 'certificate',
+    url?: string,
+  ): Promise<Uint8Array> {
     if (isMockApi) {
       const envId = mockStore.getActiveSigningEnvelopeId()
       if (!envId) throw new ApiError(404, 'not_found', 'Document not found.')
       return mockStore.getEnvelopePdf(envId, variant)
     }
-    return requestBytes(`/api/sign/document?variant=${variant}`)
+    if (!url) {
+      throw new ApiError(404, 'not_found', 'Download is not available for this session.')
+    }
+    return requestBytes(url)
   },
 
   // --- Settings ---
@@ -319,6 +355,14 @@ export const api = {
     if (isMockApi) return mockStore.updateOrganisation(req)
     return requestJson('/api/settings/organisation', {
       method: 'PATCH',
+      body: JSON.stringify(req),
+    })
+  },
+
+  transferOwnership(req: TransferOwnershipRequest): Promise<MemberResponse> {
+    if (isMockApi) return mockStore.transferOwnership(req)
+    return requestJson('/api/settings/organisation/transfer', {
+      method: 'POST',
       body: JSON.stringify(req),
     })
   },

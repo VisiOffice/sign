@@ -10,6 +10,7 @@ import {
   type CreateApiKeyResponse,
   type DeclineSigningRequest,
   type DocumentTab,
+  type EmailCodeSendResponse,
   type EmailLinkRequest,
   type EmailLinkResponse,
   type EnvelopeDetail,
@@ -35,8 +36,10 @@ import {
   type SetupRequest,
   type SetupResponse,
   type Signer,
+  type SignerLinkResponse,
   type SigningSession,
   type SigningSessionResponse,
+  type TransferOwnershipRequest,
   type UpdateEnvelopeRequest,
   type UpdateMemberRequest,
   type UpdateOrganisationRequest,
@@ -45,6 +48,7 @@ import {
   type UpdateProfileResponse,
   type User,
   type VerifyAccessCodeRequest,
+  type VerifyEmailCodeRequest,
   type VoidEnvelopeRequest,
 } from './types'
 
@@ -83,6 +87,13 @@ interface MockSigningState {
   signerId: string
   accessCode: string | null
   accessCodeVerified: boolean
+  accessFailures: number
+  requiresEmailCode: boolean
+  emailCodeVerified: boolean
+  emailCode: string | null
+  emailCodeExpiresAt: number | null
+  emailCodeSentAt: number | null
+  emailFailures: number
   consentedAt: string | null
 }
 
@@ -96,7 +107,7 @@ class MockStore {
     subject: 'sub_01j9adminclaire',
     name: 'Claire Bennett',
     email: 'claire@northstar.studio',
-    role: 'admin',
+    role: 'owner',
     has_passkey: true,
     created_at: '2026-09-14T10:15:00Z',
   }
@@ -113,7 +124,7 @@ class MockStore {
       id: 'usr_claire',
       name: 'Claire Bennett',
       email: 'claire@northstar.studio',
-      role: 'admin',
+      role: 'owner',
       status: 'active',
       joined_at: '2026-09-14T10:15:00Z',
     },
@@ -348,6 +359,28 @@ class MockStore {
       signerId: 'sgn_elena',
       accessCode: null,
       accessCodeVerified: true,
+      accessFailures: 0,
+      requiresEmailCode: false,
+      emailCodeVerified: true,
+      emailCode: null,
+      emailCodeExpiresAt: null,
+      emailCodeSentAt: null,
+      emailFailures: 0,
+      consentedAt: null,
+    })
+    this.signingStates.set('demo-sign-token-email-code', {
+      token: 'demo-sign-token-email-code',
+      envelopeId: msaEnv.id,
+      signerId: 'sgn_elena',
+      accessCode: null,
+      accessCodeVerified: true,
+      accessFailures: 0,
+      requiresEmailCode: true,
+      emailCodeVerified: false,
+      emailCode: null,
+      emailCodeExpiresAt: null,
+      emailCodeSentAt: null,
+      emailFailures: 0,
       consentedAt: null,
     })
     this.signingStates.set('demo-sign-token-claire', {
@@ -356,6 +389,13 @@ class MockStore {
       signerId: 'sgn_claire_1',
       accessCode: null,
       accessCodeVerified: true,
+      accessFailures: 0,
+      requiresEmailCode: false,
+      emailCodeVerified: true,
+      emailCode: null,
+      emailCodeExpiresAt: null,
+      emailCodeSentAt: null,
+      emailFailures: 0,
       consentedAt: null,
     })
 
@@ -689,17 +729,26 @@ class MockStore {
       throw new ApiError(404, 'not_found', 'Signer record not found.')
     }
 
+    const requiresAccess = Boolean(state.accessCode)
+    const accessVerified = !requiresAccess || state.accessCodeVerified
+    const requiresEmail = state.requiresEmailCode
+    const emailVerified = !requiresEmail || state.emailCodeVerified
+    const verified = accessVerified && emailVerified
+
     let status: SigningSession['status'] = 'active'
     if (env.status === 'voided') status = 'voided'
     else if (env.status === 'expired') status = 'expired'
     else if (signer.status === 'declined' || env.status === 'declined') status = 'declined'
     else if (signer.status === 'signed' || env.status === 'completed') status = 'completed'
     else if (signer.status === 'pending') status = 'waiting_turn'
+    else if (!verified) status = 'verification_required'
 
-    const ownFields = env.fields.filter((f) => f.signer_id === signer.id)
-    const readonlyFields = env.fields.filter(
-      (f) => f.signer_id !== signer.id && (f.value !== null || f.signature_data_url),
-    )
+    const ownFields = verified ? env.fields.filter((f) => f.signer_id === signer.id) : []
+    const readonlyFields = verified
+      ? env.fields.filter(
+          (f) => f.signer_id !== signer.id && (f.value !== null || f.signature_data_url),
+        )
+      : []
 
     return {
       envelope_id: env.id,
@@ -710,9 +759,11 @@ class MockStore {
       organisation_brand_color: this.organisation.brand_color,
       signer: structuredClone(signer),
       status,
-      page_count: env.page_count,
-      requires_access_code: Boolean(state.accessCode),
-      access_code_verified: state.accessCodeVerified,
+      page_count: verified ? env.page_count : 0,
+      requires_access_code: requiresAccess,
+      access_code_verified: accessVerified,
+      requires_email_code: requiresEmail,
+      email_code_verified: emailVerified,
       consent_text: CONSENT_TEXT,
       consented_at: state.consentedAt,
       completed_at: signer.signed_at,
@@ -721,10 +772,11 @@ class MockStore {
       expires_at: env.expires_at,
       fields: structuredClone(ownFields),
       readonly_fields: structuredClone(readonlyFields),
-      download_url: status === 'completed' ? `/api/envelopes/${env.id}/document?variant=signed` : null,
+      download_url:
+        env.status === 'completed' ? `/api/envelopes/${env.id}/signed.pdf` : null,
       certificate_url:
         env.status === 'completed'
-          ? `/api/envelopes/${env.id}/document?variant=certificate`
+          ? `/api/envelopes/${env.id}/certificate.pdf`
           : null,
     }
   }
@@ -964,6 +1016,20 @@ class MockStore {
       }))
     }
     if (req.fields !== undefined) {
+      for (const f of req.fields) {
+        if (
+          !(
+            f.x >= 0 &&
+            f.y >= 0 &&
+            f.width > 0 &&
+            f.height > 0 &&
+            f.x + f.width <= 1 &&
+            f.y + f.height <= 1
+          )
+        ) {
+          throw new ApiError(400, 'validation_error', 'invalid field type, page or rectangle')
+        }
+      }
       env.fields = req.fields.map((f) => ({
         ...f,
         value: null,
@@ -1009,6 +1075,13 @@ class MockStore {
         signerId: signer.id,
         accessCode: req.access_code?.trim() || null,
         accessCodeVerified: !req.access_code?.trim(),
+        accessFailures: 0,
+        requiresEmailCode: false,
+        emailCodeVerified: true,
+        emailCode: null,
+        emailCodeExpiresAt: null,
+        emailCodeSentAt: null,
+        emailFailures: 0,
         consentedAt: null,
       })
     })
@@ -1031,13 +1104,18 @@ class MockStore {
     const env = this.envelopes.get(id)
     if (!env) throw new ApiError(404, 'not_found', 'Document not found.')
     if (env.status !== 'waiting') {
-      throw new ApiError(409, 'not_waiting', 'Reminders can only be sent while waiting for signers.')
+      throw new ApiError(409, 'inactive', 'The envelope is no longer available for signing.')
     }
     const targets = req.signer_id
-      ? env.signers.filter((s) => s.id === req.signer_id && s.status === 'waiting')
-      : env.signers.filter((s) => s.status === 'waiting')
+      ? env.signers.filter(
+          (s) =>
+            s.id === req.signer_id &&
+            s.status === 'waiting' &&
+            s.role?.toLowerCase() !== 'cc',
+        )
+      : env.signers.filter((s) => s.status === 'waiting' && s.role?.toLowerCase() !== 'cc')
     if (targets.length === 0) {
-      throw new ApiError(400, 'no_waiting_signers', 'No active signers to remind.')
+      throw new ApiError(409, 'waiting_turn', 'This recipient cannot sign now.')
     }
     this.appendAudit(
       env,
@@ -1047,6 +1125,65 @@ class MockStore {
       `Sent reminder email to ${targets.map((t) => t.name).join(', ')}`,
     )
     return { sent: targets.length }
+  }
+
+  async createSignerLink(id: string, signerId: string): Promise<SignerLinkResponse> {
+    await delay(140)
+    this.requireAuth()
+    const env = this.envelopes.get(id)
+    if (!env) throw new ApiError(404, 'not_found', 'Document not found.')
+    if (env.status !== 'waiting') {
+      throw new ApiError(409, 'inactive', 'The envelope is no longer available for signing.')
+    }
+    const signer = env.signers.find(
+      (s) => s.id === signerId && s.status === 'waiting' && s.role?.toLowerCase() !== 'cc',
+    )
+    if (!signer) {
+      throw new ApiError(409, 'waiting_turn', 'This recipient cannot sign now.')
+    }
+
+    let previous: MockSigningState | undefined
+    for (const [tok, st] of this.signingStates.entries()) {
+      if (st.envelopeId === env.id && st.signerId === signer.id) {
+        previous = st
+        this.signingStates.delete(tok)
+        if (this.activeSignerToken === tok) {
+          this.activeSignerToken = null
+        }
+      }
+    }
+
+    const token = randomId(`mock-${env.id}-${signer.id}`)
+    signer.mock_sign_token = token
+    this.signingStates.set(token, {
+      token,
+      envelopeId: env.id,
+      signerId: signer.id,
+      accessCode: previous?.accessCode ?? null,
+      accessCodeVerified: !previous?.accessCode,
+      accessFailures: 0,
+      requiresEmailCode: previous?.requiresEmailCode ?? false,
+      emailCodeVerified: !(previous?.requiresEmailCode ?? false),
+      emailCode: null,
+      emailCodeExpiresAt: null,
+      emailCodeSentAt: null,
+      emailFailures: 0,
+      consentedAt: null,
+    })
+
+    this.appendAudit(
+      env,
+      'signer.reminded',
+      this.user.name,
+      this.user.email,
+      `Issued fresh signing link for ${signer.name} (previous link revoked)`,
+    )
+
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : 'http://localhost:5173'
+    return { url: `${origin}/sign/${token}` }
   }
 
   async voidEnvelope(id: string, req: VoidEnvelopeRequest): Promise<EnvelopeResponse> {
@@ -1141,10 +1278,90 @@ class MockStore {
   async verifyAccessCode(req: VerifyAccessCodeRequest): Promise<SigningSessionResponse> {
     await delay(120)
     const state = this.requireSigningState()
+    if (state.accessFailures >= 5) {
+      throw new ApiError(
+        429,
+        'code_locked',
+        'Too many incorrect codes. Request a fresh signing link.',
+      )
+    }
     if (state.accessCode && req.code.trim() !== state.accessCode) {
-      throw new ApiError(403, 'invalid_access_code', 'The access code is incorrect. Please try again.')
+      state.accessFailures += 1
+      if (state.accessFailures >= 5) {
+        throw new ApiError(
+          429,
+          'code_locked',
+          'Too many incorrect codes. Request a fresh signing link.',
+        )
+      }
+      throw new ApiError(403, 'code_invalid', 'The code could not be verified.')
     }
     state.accessCodeVerified = true
+    return { session: this.buildSigningSession(state) }
+  }
+
+  async requestEmailCode(): Promise<EmailCodeSendResponse> {
+    await delay(140)
+    const state = this.requireSigningState()
+    if (!state.requiresEmailCode || state.emailCodeVerified) {
+      throw new ApiError(400, 'invalid_request', 'Invalid signing request.')
+    }
+    if (state.accessCode && !state.accessCodeVerified) {
+      throw new ApiError(403, 'verification_required', 'Verify access to continue.')
+    }
+    if (state.emailFailures >= 5) {
+      throw new ApiError(
+        429,
+        'code_locked',
+        'Too many incorrect codes. Request a fresh signing link.',
+      )
+    }
+    const now = Date.now()
+    if (state.emailCodeSentAt && now - state.emailCodeSentAt < 60_000) {
+      throw new ApiError(
+        429,
+        'rate_limited',
+        'Wait one minute before requesting another code.',
+      )
+    }
+    state.emailCode = '123456'
+    state.emailCodeExpiresAt = now + 10 * 60_000
+    state.emailCodeSentAt = now
+    return { sent: true }
+  }
+
+  async verifyEmailCode(req: VerifyEmailCodeRequest): Promise<SigningSessionResponse> {
+    await delay(140)
+    const state = this.requireSigningState()
+    if (!state.requiresEmailCode || state.emailCodeVerified) {
+      throw new ApiError(400, 'invalid_request', 'Invalid signing request.')
+    }
+    if (state.accessCode && !state.accessCodeVerified) {
+      throw new ApiError(403, 'verification_required', 'Verify access to continue.')
+    }
+    if (state.emailFailures >= 5) {
+      throw new ApiError(
+        429,
+        'code_locked',
+        'Too many incorrect codes. Request a fresh signing link.',
+      )
+    }
+    const expired = !state.emailCodeExpiresAt || Date.now() >= state.emailCodeExpiresAt
+    const valid = Boolean(state.emailCode) && !expired && req.code.trim() === state.emailCode
+    if (!valid) {
+      state.emailFailures += 1
+      if (state.emailFailures >= 5) {
+        throw new ApiError(
+          429,
+          'code_locked',
+          'Too many incorrect codes. Request a fresh signing link.',
+        )
+      }
+      throw new ApiError(403, 'code_invalid', 'The code could not be verified.')
+    }
+    state.emailCodeVerified = true
+    state.emailCode = null
+    state.emailCodeExpiresAt = null
     return { session: this.buildSigningSession(state) }
   }
 
@@ -1293,6 +1510,36 @@ class MockStore {
       logo_data_url: req.logo_data_url,
     }
     return { organisation: structuredClone(this.organisation) }
+  }
+
+  async transferOwnership(req: TransferOwnershipRequest): Promise<MemberResponse> {
+    await delay(140)
+    this.requireAuth()
+    if (this.user.role !== 'owner') {
+      throw new ApiError(
+        403,
+        'forbidden',
+        'only the organisation owner can transfer ownership',
+      )
+    }
+    const targetId = req.member_id.trim()
+    if (!targetId) {
+      throw new ApiError(400, 'invalid_request', 'member_id is required')
+    }
+    const target = this.members.find((m) => m.id === targetId && m.status === 'active')
+    if (!target) {
+      throw new ApiError(404, 'not_found', 'resource not found')
+    }
+    if (target.id === this.user.id || target.role === 'owner') {
+      throw new ApiError(409, 'already_owner', 'that member is already an owner')
+    }
+    target.role = 'owner'
+    this.user.role = 'admin'
+    const selfMember = this.members.find((m) => m.id === this.user.id)
+    if (selfMember) {
+      selfMember.role = 'admin'
+    }
+    return { member: structuredClone(target) }
   }
 
   async listMembers(): Promise<ListMembersResponse> {

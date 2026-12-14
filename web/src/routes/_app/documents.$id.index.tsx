@@ -11,13 +11,15 @@ import {
   ExternalLink,
   Eye,
   FileCheck2,
+  Link2,
   PenLine,
   Shield,
 } from 'lucide-react'
 import { api, apiFeatures, isMockApi } from '@/api/client'
-import { ApiError } from '@/api/types'
+import { ApiError, type Signer } from '@/api/types'
 import { downloadPdfBytes, formatDateTime } from '@/lib/format'
 import { PdfDocumentViewer } from '@/components/pdf/PdfDocumentViewer'
+import { CopyField } from '@/components/settings/CopyField'
 import {
   Button,
   Card,
@@ -43,6 +45,8 @@ function DocumentDetailPage() {
   const [voidReason, setVoidReason] = useState('')
   const [showPreview, setShowPreview] = useState(false)
   const [copiedHash, setCopiedHash] = useState(false)
+  const [linkSigner, setLinkSigner] = useState<Signer | null>(null)
+  const [issuedLink, setIssuedLink] = useState<string | null>(null)
 
   const envQuery = useQuery({
     queryKey: ['envelope', id],
@@ -68,6 +72,31 @@ function DocumentDetailPage() {
       notify(err instanceof ApiError ? err.message : 'Unable to send reminder.', 'error')
     },
   })
+
+  const createLinkMutation = useMutation({
+    mutationFn: (signerId: string) => api.createSignerLink(id, signerId),
+    onSuccess: async (res) => {
+      setIssuedLink(res.url)
+      void queryClient.invalidateQueries({ queryKey: ['envelope', id] })
+      try {
+        await navigator.clipboard.writeText(res.url)
+        notify('Fresh signing link copied (previous link revoked)', 'success')
+      } catch {
+        notify('Fresh signing link created — copy it below', 'info')
+      }
+    },
+    onError: (err) => {
+      notify(
+        err instanceof ApiError ? err.message : 'Unable to create signing link.',
+        'error',
+      )
+    },
+  })
+
+  const closeLinkDialog = () => {
+    setLinkSigner(null)
+    setIssuedLink(null)
+  }
 
   const voidMutation = useMutation({
     mutationFn: (reason: string) => api.voidEnvelope(id, { reason }),
@@ -302,31 +331,44 @@ function DocumentDetailPage() {
                     </p>
                   )}
 
-                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                    {apiFeatures.remind && env.status === 'waiting' && signer.status === 'waiting' && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => remindMutation.mutate(signer.id)}
-                      >
-                        <Bell className="h-3 w-3" />
-                        Remind
-                      </Button>
-                    )}
-                    {isMockApi &&
-                      signer.mock_sign_token &&
-                      env.status === 'waiting' &&
-                      signer.status === 'waiting' && (
-                        <Link
-                          to="/sign/$token"
-                          params={{ token: signer.mock_sign_token }}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-[var(--brand)] hover:underline"
+                  {env.status === 'waiting' &&
+                    signer.status === 'waiting' &&
+                    signer.role?.toLowerCase() !== 'cc' && (
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        {apiFeatures.remind && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={remindMutation.isPending}
+                            onClick={() => remindMutation.mutate(signer.id)}
+                          >
+                            <Bell className="h-3 w-3" />
+                            Remind
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setIssuedLink(null)
+                            setLinkSigner(signer)
+                          }}
                         >
-                          <ExternalLink className="h-3 w-3" />
-                          Open signing page
-                        </Link>
-                      )}
-                  </div>
+                          <Link2 className="h-3 w-3" />
+                          Copy signing link
+                        </Button>
+                        {isMockApi && signer.mock_sign_token && (
+                          <Link
+                            to="/sign/$token"
+                            params={{ token: signer.mock_sign_token }}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-[var(--brand)] hover:underline"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                            Open signing page
+                          </Link>
+                        )}
+                      </div>
+                    )}
                 </li>
               ))}
             </ul>
@@ -416,6 +458,63 @@ function DocumentDetailPage() {
           </ol>
         </Card>
       </div>
+
+      <Dialog
+        open={Boolean(linkSigner)}
+        onClose={closeLinkDialog}
+        title={issuedLink ? 'Fresh signing link ready' : 'Copy signing link'}
+        description={
+          linkSigner
+            ? issuedLink
+              ? `Any previous signing link for ${linkSigner.name || linkSigner.email} has been revoked.`
+              : `Create a fresh signing link for ${linkSigner.name || linkSigner.email}.`
+            : undefined
+        }
+      >
+        {linkSigner &&
+          (issuedLink ? (
+            <div className="space-y-4">
+              <CopyField value={issuedLink} label="Signing link" />
+              <p className="text-xs text-[var(--text-muted)]">
+                Share this link directly with{' '}
+                <strong className="text-[var(--text-primary)]">
+                  {linkSigner.name || linkSigner.email}
+                </strong>
+                . The previous link and any open signing session for this signer were revoked, and
+                this link will not be shown again once you close this dialog.
+              </p>
+              <div className="flex justify-end pt-2 border-t border-[var(--border-default)]">
+                <Button variant="primary" onClick={closeLinkDialog}>
+                  Done
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <p className="text-sm text-[var(--text-secondary)]">
+                Generating a fresh signing link for{' '}
+                <strong className="text-[var(--text-primary)]">
+                  {linkSigner.name || linkSigner.email}
+                </strong>{' '}
+                immediately revokes any previous signing link (including emailed links) and ends any
+                active signing session for this signer.
+              </p>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-default)]">
+                <Button variant="secondary" onClick={closeLinkDialog}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="primary"
+                  loading={createLinkMutation.isPending}
+                  onClick={() => createLinkMutation.mutate(linkSigner.id)}
+                >
+                  <Link2 className="h-4 w-4" />
+                  Generate &amp; copy link
+                </Button>
+              </div>
+            </div>
+          ))}
+      </Dialog>
 
       <Dialog
         open={voidOpen}

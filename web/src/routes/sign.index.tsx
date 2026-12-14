@@ -10,10 +10,11 @@ import {
   Download,
   FileCheck2,
   Lock,
+  Mail,
   PenTool,
   XCircle,
 } from 'lucide-react'
-import { api } from '@/api/client'
+import { api, isMockApi } from '@/api/client'
 import {
   ApiError,
   type EnvelopeField,
@@ -82,6 +83,28 @@ function SigningPage() {
 
   const session = sessionQuery.data?.session ?? null
 
+  const isVerificationPhase = Boolean(
+    session &&
+      (session.status === 'active' || session.status === 'verification_required'),
+  )
+  const needsAccessCode = Boolean(
+    isVerificationPhase &&
+      session?.requires_access_code &&
+      !session.access_code_verified,
+  )
+  const needsEmailCode = Boolean(
+    isVerificationPhase &&
+      !needsAccessCode &&
+      session?.requires_email_code &&
+      !session.email_code_verified,
+  )
+  const isVerified = Boolean(
+    session &&
+      session.status === 'active' &&
+      (!session.requires_access_code || session.access_code_verified) &&
+      (!session.requires_email_code || Boolean(session.email_code_verified)),
+  )
+
   useEffect(() => {
     if (session?.organisation_brand_color) {
       setBrandColor(session.organisation_brand_color)
@@ -92,17 +115,19 @@ function SigningPage() {
   const pdfQuery = useQuery({
     queryKey: ['sign', 'document', session?.envelope_id],
     queryFn: () => api.getSigningDocumentPdf(),
-    enabled: Boolean(
-      session &&
-        session.status === 'active' &&
-        session.access_code_verified &&
-        session.consented_at,
-    ),
+    enabled: Boolean(isVerified && session?.consented_at),
   })
 
   // Local signing form state
+  const [sessionExpired, setSessionExpired] = useState(false)
   const [accessCode, setAccessCode] = useState('')
   const [accessError, setAccessError] = useState<string | null>(null)
+  const [accessLocked, setAccessLocked] = useState(false)
+  const [emailCode, setEmailCode] = useState('')
+  const [emailCodeSent, setEmailCodeSent] = useState(false)
+  const [showEmailCodeInput, setShowEmailCodeInput] = useState(false)
+  const [emailCodeError, setEmailCodeError] = useState<string | null>(null)
+  const [emailCodeLocked, setEmailCodeLocked] = useState(false)
   const [consentChecked, setConsentChecked] = useState(false)
 
   const [values, setValues] = useState<Record<string, LocalFieldValue>>({})
@@ -173,9 +198,76 @@ function SigningPage() {
     onSuccess: (res) => {
       queryClient.setQueryData(['sign', 'session'], res)
       setAccessError(null)
+      setAccessLocked(false)
     },
     onError: (err) => {
-      setAccessError(err instanceof ApiError ? err.message : 'Incorrect access code.')
+      if (err instanceof ApiError) {
+        if (err.code === 'link_invalid') {
+          setSessionExpired(true)
+          return
+        }
+        if (err.code === 'code_locked') {
+          setAccessLocked(true)
+        }
+        setAccessError(err.message)
+      } else {
+        setAccessError('Incorrect access code.')
+      }
+    },
+  })
+
+  const requestEmailCodeMutation = useMutation({
+    mutationFn: () => api.requestEmailCode(),
+    onSuccess: () => {
+      setEmailCodeSent(true)
+      setShowEmailCodeInput(true)
+      setEmailCodeError(null)
+      notify('Verification code sent to your email', 'success')
+    },
+    onError: (err) => {
+      if (err instanceof ApiError) {
+        if (err.code === 'link_invalid') {
+          setSessionExpired(true)
+          return
+        }
+        if (err.code === 'code_locked') {
+          setEmailCodeLocked(true)
+        }
+        setEmailCodeError(err.message)
+      } else {
+        setEmailCodeError('Unable to send a verification code.')
+      }
+    },
+  })
+
+  const verifyEmailCodeMutation = useMutation({
+    mutationFn: () => api.verifyEmailCode({ code: emailCode.trim() }),
+    onSuccess: (res) => {
+      queryClient.setQueryData(['sign', 'session'], res)
+      setEmailCodeError(null)
+      setEmailCodeLocked(false)
+    },
+    onError: (err) => {
+      if (err instanceof ApiError) {
+        if (err.code === 'link_invalid') {
+          setSessionExpired(true)
+          return
+        }
+        if (err.code === 'code_locked') {
+          setEmailCodeLocked(true)
+          setEmailCodeError(err.message)
+          return
+        }
+        if (err.code === 'code_invalid') {
+          setEmailCodeError(
+            `${err.message} Check the 6-digit code or request a new one if it has expired (codes are valid for 10 minutes).`,
+          )
+          return
+        }
+        setEmailCodeError(err.message)
+      } else {
+        setEmailCodeError('The verification code could not be verified.')
+      }
     },
   })
 
@@ -280,9 +372,9 @@ function SigningPage() {
     }
   }
 
-  const handleDownload = async (variant: 'signed' | 'certificate') => {
+  const handleDownload = async (variant: 'signed' | 'certificate', url?: string) => {
     try {
-      const bytes = await api.downloadSigningPdf(variant)
+      const bytes = await api.downloadSigningPdf(variant, url)
       const slug = (session?.envelope_title ?? 'signed-document')
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
@@ -312,6 +404,9 @@ function SigningPage() {
   }
 
   if (sessionQuery.isError || !session) {
+    const linkInvalidParam =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('error') === 'link_invalid'
     return (
       <div className="min-h-dvh flex flex-col items-center justify-center p-6">
         <div className="mb-6">
@@ -319,9 +414,13 @@ function SigningPage() {
         </div>
         <Card className="max-w-md w-full p-6 text-center space-y-3">
           <AlertCircle className="mx-auto h-7 w-7 text-[var(--danger)]" />
-          <h1 className="text-base font-semibold">No active signing session</h1>
+          <h1 className="text-base font-semibold">
+            {linkInvalidParam ? 'Signing link expired or unavailable' : 'No active signing session'}
+          </h1>
           <p className="text-sm text-[var(--text-secondary)]">
-            Open the signing link from your email invitation to review and sign your document.
+            {linkInvalidParam
+              ? 'This signing link is invalid, has expired, or was replaced by a newer link. Contact the sender to request a fresh signing link.'
+              : 'Open the signing link from your email invitation to review and sign your document.'}
           </p>
         </Card>
       </div>
@@ -349,9 +448,7 @@ function SigningPage() {
         </div>
 
         {/* Sticky signing guide bar when actively signing */}
-        {session.status === 'active' &&
-          session.access_code_verified &&
-          session.consented_at && (
+        {!sessionExpired && isVerified && session.consented_at && (
             <div className="border-t border-[var(--border-default)] bg-[var(--bg-subtle)]/90">
               <div className="mx-auto flex flex-wrap items-center justify-between gap-2 max-w-5xl px-3 py-2 sm:px-6">
                 <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)]">
@@ -392,7 +489,13 @@ function SigningPage() {
 
       {/* Main content switches by session state */}
       <main className="flex-1 mx-auto w-full max-w-5xl px-3 py-6 sm:px-6">
-        {session.status === 'completed' ? (
+        {sessionExpired ? (
+          <StatusCard
+            icon={<Clock className="h-8 w-8 text-[var(--warning)]" />}
+            title="Signing session expired"
+            body="This signing link or session has expired or is no longer available. Contact the sender to request a fresh signing link."
+          />
+        ) : session.status === 'completed' ? (
           <CompletedState session={session} onDownload={handleDownload} />
         ) : session.status === 'declined' ? (
           <StatusCard
@@ -422,7 +525,7 @@ function SigningPage() {
             title="Waiting for an earlier signer"
             body="This document is being signed in order. You will receive an email as soon as it is your turn."
           />
-        ) : session.requires_access_code && !session.access_code_verified ? (
+        ) : needsAccessCode ? (
           <div className="mx-auto max-w-md py-6">
             <Card className="p-6 sm:p-8 space-y-5">
               <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--brand-soft)] text-[var(--brand)]">
@@ -438,37 +541,161 @@ function SigningPage() {
                   with an access code.
                 </p>
               </div>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  verifyCodeMutation.mutate()
-                }}
-                className="space-y-4"
-              >
-                <div>
-                  <FieldLabel htmlFor="sign-access-code">Access code</FieldLabel>
-                  <Input
-                    id="sign-access-code"
-                    required
-                    autoFocus
-                    value={accessCode}
-                    onChange={(e) => setAccessCode(e.target.value)}
-                    placeholder="Enter code from sender"
-                  />
+              {accessLocked ? (
+                <div className="rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] p-4 text-sm text-[var(--danger-text)] space-y-1">
+                  <p className="font-medium">Verification locked</p>
+                  <p className="text-xs">
+                    {accessError ||
+                      'Too many incorrect codes. Contact the sender to request a fresh signing link.'}
+                  </p>
                 </div>
-                {accessError && (
-                  <p className="text-xs text-[var(--danger-text)]">{accessError}</p>
-                )}
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="lg"
-                  className="w-full"
-                  loading={verifyCodeMutation.isPending}
+              ) : (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    verifyCodeMutation.mutate()
+                  }}
+                  className="space-y-4"
                 >
-                  Continue
-                </Button>
-              </form>
+                  <div>
+                    <FieldLabel htmlFor="sign-access-code">Access code</FieldLabel>
+                    <Input
+                      id="sign-access-code"
+                      required
+                      autoFocus
+                      value={accessCode}
+                      onChange={(e) => setAccessCode(e.target.value)}
+                      placeholder="Enter code from sender"
+                    />
+                  </div>
+                  {accessError && (
+                    <p className="text-xs text-[var(--danger-text)]">{accessError}</p>
+                  )}
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="lg"
+                    className="w-full"
+                    loading={verifyCodeMutation.isPending}
+                  >
+                    Continue
+                  </Button>
+                </form>
+              )}
+            </Card>
+          </div>
+        ) : needsEmailCode ? (
+          <div className="mx-auto max-w-md py-6">
+            <Card className="p-6 sm:p-8 space-y-5">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--brand-soft)] text-[var(--brand)]">
+                <Mail className="h-5 w-5" />
+              </div>
+              <div className="space-y-1">
+                <h1 className="text-lg font-semibold">Verify your email</h1>
+                <p className="text-sm text-[var(--text-secondary)]">
+                  To access{' '}
+                  <strong className="text-[var(--text-primary)]">
+                    {session.envelope_title}
+                  </strong>
+                  , request a 6-digit verification code sent to{' '}
+                  <strong className="text-[var(--text-primary)]">
+                    {session.signer.email}
+                  </strong>
+                  .
+                </p>
+              </div>
+
+              {emailCodeLocked ? (
+                <div className="rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] p-4 text-sm text-[var(--danger-text)] space-y-1">
+                  <p className="font-medium">Verification locked</p>
+                  <p className="text-xs">
+                    {emailCodeError ||
+                      'Too many incorrect codes. Contact the sender to request a fresh signing link.'}
+                  </p>
+                </div>
+              ) : !showEmailCodeInput ? (
+                <div className="space-y-3">
+                  {emailCodeError && (
+                    <p className="text-xs text-[var(--danger-text)]">{emailCodeError}</p>
+                  )}
+                  <Button
+                    variant="primary"
+                    size="lg"
+                    className="w-full"
+                    loading={requestEmailCodeMutation.isPending}
+                    onClick={() => requestEmailCodeMutation.mutate()}
+                  >
+                    <Mail className="h-4 w-4" />
+                    Send verification code
+                  </Button>
+                  <div className="text-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowEmailCodeInput(true)
+                        setEmailCodeError(null)
+                      }}
+                      className="text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      I already have a code
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    verifyEmailCodeMutation.mutate()
+                  }}
+                  className="space-y-4"
+                >
+                  {emailCodeSent && (
+                    <p className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-secondary)]">
+                      We sent a 6-digit code to{' '}
+                      <strong className="text-[var(--text-primary)]">
+                        {session.signer.email}
+                      </strong>
+                      . It expires in 10 minutes.
+                      {isMockApi && ' (Mock mode code: 123456)'}
+                    </p>
+                  )}
+                  <div>
+                    <FieldLabel htmlFor="sign-email-code">Verification code</FieldLabel>
+                    <Input
+                      id="sign-email-code"
+                      required
+                      autoFocus
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      value={emailCode}
+                      onChange={(e) => setEmailCode(e.target.value)}
+                      placeholder="Enter 6-digit code"
+                    />
+                  </div>
+                  {emailCodeError && (
+                    <p className="text-xs text-[var(--danger-text)]">{emailCodeError}</p>
+                  )}
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="lg"
+                    className="w-full"
+                    loading={verifyEmailCodeMutation.isPending}
+                  >
+                    Verify and continue
+                  </Button>
+                  <div className="flex items-center justify-center">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      loading={requestEmailCodeMutation.isPending}
+                      onClick={() => requestEmailCodeMutation.mutate()}
+                    >
+                      {emailCodeSent ? 'Resend code' : 'Send verification code'}
+                    </Button>
+                  </div>
+                </form>
+              )}
             </Card>
           </div>
         ) : !session.consented_at ? (
@@ -803,8 +1030,10 @@ function CompletedState({
   onDownload,
 }: {
   session: SigningSession
-  onDownload: (variant: 'signed' | 'certificate') => Promise<void>
+  onDownload: (variant: 'signed' | 'certificate', url?: string) => Promise<void>
 }) {
+  const hasDownload = Boolean(session.download_url || session.certificate_url)
+
   return (
     <div className="mx-auto max-w-lg py-8">
       <Card className="p-8 text-center space-y-5">
@@ -822,31 +1051,37 @@ function CompletedState({
           </p>
         </div>
 
-        <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-2">
-          <Button
-            variant="primary"
-            size="lg"
-            className="w-full sm:w-auto"
-            onClick={() => void onDownload('signed')}
-          >
-            <Download className="h-4 w-4" />
-            Download signed PDF
-          </Button>
-          {session.certificate_url && (
-            <Button
-              variant="secondary"
-              size="lg"
-              className="w-full sm:w-auto"
-              onClick={() => void onDownload('certificate')}
-            >
-              <FileCheck2 className="h-4 w-4" />
-              Completion certificate
-            </Button>
-          )}
-        </div>
+        {hasDownload && (
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-2">
+            {session.download_url && (
+              <Button
+                variant="primary"
+                size="lg"
+                className="w-full sm:w-auto"
+                onClick={() => void onDownload('signed', session.download_url!)}
+              >
+                <Download className="h-4 w-4" />
+                Download signed PDF
+              </Button>
+            )}
+            {session.certificate_url && (
+              <Button
+                variant="secondary"
+                size="lg"
+                className="w-full sm:w-auto"
+                onClick={() => void onDownload('certificate', session.certificate_url!)}
+              >
+                <FileCheck2 className="h-4 w-4" />
+                Completion certificate
+              </Button>
+            )}
+          </div>
+        )}
 
         <p className="text-xs text-[var(--text-muted)]">
-          A copy of the completed document and audit certificate will also be emailed once all signers finish.
+          {session.download_url
+            ? 'A copy of the completed document and audit certificate will also be emailed once all signers finish.'
+            : 'The signed copy and completion certificate will arrive by email once all signers finish.'}
         </p>
       </Card>
     </div>

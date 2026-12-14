@@ -89,3 +89,37 @@ export function getFieldTypeMeta(type: FieldType): FieldTypeMeta {
 export function clamp(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, n))
 }
+
+const RECT_SCALE = 100_000
+
+/**
+ * Rounds a normalized field rectangle to 5 decimal places and clamps it so
+ * x >= 0, y >= 0, width > 0, height > 0, x + width <= 1, and y + height <= 1
+ * (including in IEEE-754 float64 arithmetic).
+ */
+export function clampFieldRect(rect: {
+  x: number
+  y: number
+  width: number
+  height: number
+}): { x: number; y: number; width: number; height: number } {
+  const clampAxis = (pos: number, size: number): [number, number] => {
+    const safeSize = Number.isFinite(size) ? size : 1 / RECT_SCALE
+    const safePos = Number.isFinite(pos) ? pos : 0
+    const sInt = clamp(Math.round(safeSize * RECT_SCALE), 1, RECT_SCALE)
+    const pInt = clamp(Math.round(safePos * RECT_SCALE), 0, RECT_SCALE - sInt)
+    let p = pInt / RECT_SCALE
+    let s = sInt / RECT_SCALE
+    if (p + s > 1) {
+      if (pInt > 0) {
+        p = (pInt - 1) / RECT_SCALE
+      } else {
+        s = (sInt - 1) / RECT_SCALE
+      }
+    }
+    return [p, s]
+  }
+  const [x, width] = clampAxis(rect.x, rect.width)
+  const [y, height] = clampAxis(rect.y, rect.height)
+  return { x, y, width, height }
+}

@@ -42,6 +42,7 @@ import {
 import {
   FIELD_TYPES,
   clamp,
+  clampFieldRect,
   getFieldTypeMeta,
   getSignerColor,
 } from '@/lib/format'
@@ -181,31 +182,35 @@ function DocumentEditorPage() {
     [fields, selectedFieldId],
   )
 
+  const buildUpdatePayload = () => ({
+    title,
+    signing_order: signingOrder,
+    signers: signers.map((s, idx) => ({
+      id: s.id,
+      name: s.name,
+      email: s.email,
+      order: idx + 1,
+      is_me: s.is_me,
+    })),
+    fields: fields.map((f) => {
+      const rect = clampFieldRect(f)
+      return {
+        id: f.id,
+        signer_id: f.signer_id,
+        type: f.type,
+        page: f.page,
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+        required: f.required,
+        label: f.label,
+      }
+    }),
+  })
+
   const saveMutation = useMutation({
-    mutationFn: () =>
-      api.updateEnvelope(id, {
-        title,
-        signing_order: signingOrder,
-        signers: signers.map((s, idx) => ({
-          id: s.id,
-          name: s.name,
-          email: s.email,
-          order: idx + 1,
-          is_me: s.is_me,
-        })),
-        fields: fields.map((f) => ({
-          id: f.id,
-          signer_id: f.signer_id,
-          type: f.type,
-          page: f.page,
-          x: Number(f.x.toFixed(5)),
-          y: Number(f.y.toFixed(5)),
-          width: Number(f.width.toFixed(5)),
-          height: Number(f.height.toFixed(5)),
-          required: f.required,
-          label: f.label,
-        })),
-      }),
+    mutationFn: () => api.updateEnvelope(id, buildUpdatePayload()),
     onSuccess: (res) => {
       queryClient.setQueryData(['envelope', id], res)
       void queryClient.invalidateQueries({ queryKey: ['envelopes'] })
@@ -219,29 +224,7 @@ function DocumentEditorPage() {
 
   const sendMutation = useMutation({
     mutationFn: async () => {
-      await api.updateEnvelope(id, {
-        title,
-        signing_order: signingOrder,
-        signers: signers.map((s, idx) => ({
-          id: s.id,
-          name: s.name,
-          email: s.email,
-          order: idx + 1,
-          is_me: s.is_me,
-        })),
-        fields: fields.map((f) => ({
-          id: f.id,
-          signer_id: f.signer_id,
-          type: f.type,
-          page: f.page,
-          x: Number(f.x.toFixed(5)),
-          y: Number(f.y.toFixed(5)),
-          width: Number(f.width.toFixed(5)),
-          height: Number(f.height.toFixed(5)),
-          required: f.required,
-          label: f.label,
-        })),
-      })
+      await api.updateEnvelope(id, buildUpdatePayload())
       return api.sendEnvelope(id, {
         message: sendMessage,
         access_code: useAccessCode ? accessCode.trim() : undefined,
@@ -1091,15 +1074,17 @@ function EditorFieldBox({
 
     if (drag.mode === 'move') {
       onChange({
-        x: clamp(drag.origX + dx, 0, 1 - drag.origW),
-        y: clamp(drag.origY + dy, 0, 1 - drag.origH),
+        x: clamp(drag.origX + dx, 0, Math.max(0, 1 - drag.origW)),
+        y: clamp(drag.origY + dy, 0, Math.max(0, 1 - drag.origH)),
       })
     } else {
-      const minW = field.type === 'checkbox' ? 0.024 : 0.06
-      const minH = 0.022
+      const maxW = Math.max(0.00001, 1 - drag.origX)
+      const maxH = Math.max(0.00001, 1 - drag.origY)
+      const minW = Math.min(field.type === 'checkbox' ? 0.024 : 0.06, maxW)
+      const minH = Math.min(0.022, maxH)
       onChange({
-        width: clamp(drag.origW + dx, minW, 1 - drag.origX),
-        height: clamp(drag.origH + dy, minH, 1 - drag.origY),
+        width: clamp(drag.origW + dx, minW, maxW),
+        height: clamp(drag.origH + dy, minH, maxH),
       })
     }
   }

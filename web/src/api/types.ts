@@ -339,13 +339,18 @@ export interface SendEnvelopeRequest {
   expires_in_days: number
 }
 
-/** POST /api/envelopes/:id/remind (not served yet: mock only) */
+/** POST /api/envelopes/:id/remind */
 export interface RemindEnvelopeRequest {
   signer_id?: string
 }
 
 export interface RemindEnvelopeResponse {
   sent: number
+}
+
+/** POST /api/envelopes/:id/signers/:signer_id/link */
+export interface SignerLinkResponse {
+  url: string
 }
 
 /** POST /api/envelopes/:id/void */
@@ -359,6 +364,7 @@ export interface VoidEnvelopeRequest {
 
 export type SigningSessionStatus =
   | 'active'
+  | 'verification_required'
   | 'completed'
   | 'declined'
   | 'expired'
@@ -377,6 +383,8 @@ export interface SigningSession {
   page_count: number
   requires_access_code: boolean
   access_code_verified: boolean
+  requires_email_code?: boolean
+  email_code_verified?: boolean
   consent_text: string
   consented_at: string | null
   completed_at: string | null
@@ -404,6 +412,16 @@ export interface SigningSessionResponse {
 
 /** POST /api/sign/verify-access-code */
 export interface VerifyAccessCodeRequest {
+  code: string
+}
+
+/** POST /api/sign/email-code (empty body requests a code) */
+export interface EmailCodeSendResponse {
+  sent: boolean
+}
+
+/** POST /api/sign/email-code (with code verifies it) */
+export interface VerifyEmailCodeRequest {
   code: string
 }
 
@@ -542,4 +560,9 @@ export interface CreateApiKeyResponse {
 /** PATCH /api/settings/members/:id */
 export interface UpdateMemberRequest {
   role: InviteRole
+}
+
+/** POST /api/settings/organisation/transfer */
+export interface TransferOwnershipRequest {
+  member_id: string
 }

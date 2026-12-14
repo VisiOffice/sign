@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Building2, KeyRound, Code2, Trash2, Upload, User, Users } from 'lucide-react'
+import { ArrowRightLeft, Building2, KeyRound, Code2, Trash2, Upload, User, Users } from 'lucide-react'
 import { api, apiFeatures } from '@/api/client'
 import { ApiError, type InviteRole } from '@/api/types'
 import { formatDateShort } from '@/lib/format'
@@ -13,6 +13,7 @@ import {
   Badge,
   Button,
   Card,
+  Dialog,
   FieldLabel,
   Input,
   Select,
@@ -55,7 +56,10 @@ function SettingsPage() {
   const membersQuery = useQuery({
     queryKey: ['settings', 'members'],
     queryFn: () => api.listMembers(),
-    enabled: tab === 'members' && apiFeatures.members,
+    enabled:
+      (tab === 'members' ||
+        (tab === 'organisation' && meQuery.data?.user.role === 'owner')) &&
+      apiFeatures.members,
   })
 
   // Profile form state
@@ -65,6 +69,10 @@ function SettingsPage() {
   const [orgColor, setOrgColor] = useState('#1e40af')
   const [orgLogo, setOrgLogo] = useState<string | null>(null)
   const logoInputRef = useRef<HTMLInputElement | null>(null)
+  // Ownership transfer state
+  const [transferTargetId, setTransferTargetId] = useState('')
+  const [transferConfirmOpen, setTransferConfirmOpen] = useState(false)
+  const [transferConfirmed, setTransferConfirmed] = useState(false)
 
   useEffect(() => {
     if (!meQuery.data) return
@@ -147,6 +155,30 @@ function SettingsPage() {
     },
   })
 
+  const transferOwnershipMutation = useMutation({
+    mutationFn: (memberId: string) => api.transferOwnership({ member_id: memberId }),
+    onSuccess: (res) => {
+      queryClient.setQueryData(['auth', 'me'], (old: typeof meQuery.data) =>
+        old ? { ...old, user: { ...old.user, role: 'admin' as const } } : old,
+      )
+      void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] })
+      void queryClient.invalidateQueries({ queryKey: ['settings', 'members'] })
+      setTransferConfirmOpen(false)
+      setTransferConfirmed(false)
+      setTransferTargetId('')
+      notify(
+        `Ownership transferred to ${res.member.name || res.member.email}`,
+        'success',
+      )
+    },
+    onError: (err) => {
+      notify(
+        err instanceof ApiError ? err.message : 'Could not transfer ownership.',
+        'error',
+      )
+    },
+  })
+
   const handleLogoUpload = (file: File | undefined) => {
     if (!file) return
     if (file.type !== 'image/png' && file.type !== 'image/jpeg') {
@@ -169,7 +201,13 @@ function SettingsPage() {
   }
 
   const { user } = meQuery.data
-  const canManage = user.role === 'owner' || user.role === 'admin'
+  const isOwner = user.role === 'owner'
+  const canManage = isOwner || user.role === 'admin'
+  const eligibleTransferMembers = (membersQuery.data?.members ?? []).filter(
+    (m) => m.status === 'active' && m.id !== user.id && m.role !== 'owner',
+  )
+  const selectedTransferMember =
+    eligibleTransferMembers.find((m) => m.id === transferTargetId) ?? null
 
   const handleOrgSubmit = (e: FormEvent) => {
     e.preventDefault()
@@ -430,6 +468,56 @@ function SettingsPage() {
             </Card>
           )}
 
+          {tab === 'organisation' && isOwner && apiFeatures.organisationEdit && (
+            <Card className="p-6 space-y-4">
+              <div>
+                <h2 className="text-base font-semibold">Transfer ownership</h2>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Hand over organisation ownership to another active member. Your role will change
+                  from Owner to Admin.
+                </p>
+              </div>
+
+              {membersQuery.isLoading ? (
+                <Spinner label="Loading members…" />
+              ) : eligibleTransferMembers.length === 0 ? (
+                <p className="text-xs text-[var(--text-muted)]">
+                  There are no other active members to transfer ownership to. Invite a member and
+                  wait for them to join first.
+                </p>
+              ) : (
+                <div className="space-y-4 max-w-lg">
+                  <div>
+                    <FieldLabel htmlFor="transfer-owner-member">New owner</FieldLabel>
+                    <Select
+                      id="transfer-owner-member"
+                      value={transferTargetId}
+                      onChange={(e) => setTransferTargetId(e.target.value)}
+                    >
+                      <option value="">Select an active member…</option>
+                      {eligibleTransferMembers.map((member) => (
+                        <option key={member.id} value={member.id}>
+                          {member.name ? `${member.name} (${member.email})` : member.email}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <Button
+                    variant="danger"
+                    disabled={!selectedTransferMember}
+                    onClick={() => {
+                      setTransferConfirmed(false)
+                      setTransferConfirmOpen(true)
+                    }}
+                  >
+                    <ArrowRightLeft className="h-4 w-4" />
+                    Transfer ownership
+                  </Button>
+                </div>
+              )}
+            </Card>
+          )}
+
           {tab === 'members' && (
             <>
               {apiFeatures.members && (
@@ -525,6 +613,71 @@ function SettingsPage() {
           {tab === 'api-keys' && canManage && <ApiKeysPanel />}
         </div>
       </div>
+
+      <Dialog
+        open={transferConfirmOpen && Boolean(selectedTransferMember)}
+        onClose={() => {
+          setTransferConfirmOpen(false)
+          setTransferConfirmed(false)
+        }}
+        title="Transfer organisation ownership?"
+        description="This immediately makes the selected member the organisation owner."
+      >
+        {selectedTransferMember && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!transferConfirmed) return
+              transferOwnershipMutation.mutate(selectedTransferMember.id)
+            }}
+            className="space-y-4"
+          >
+            <p className="text-sm text-[var(--text-secondary)]">
+              You are about to transfer ownership of{' '}
+              <strong className="text-[var(--text-primary)]">{orgName || 'this organisation'}</strong>{' '}
+              to{' '}
+              <strong className="text-[var(--text-primary)]">
+                {selectedTransferMember.name || selectedTransferMember.email}
+              </strong>{' '}
+              ({selectedTransferMember.email}). Your role will immediately change from{' '}
+              <strong className="text-[var(--text-primary)]">Owner</strong> to{' '}
+              <strong className="text-[var(--text-primary)]">Admin</strong>, and only the new owner
+              will be able to transfer ownership back.
+            </p>
+
+            <label className="flex items-start gap-2.5 text-sm cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={transferConfirmed}
+                onChange={(e) => setTransferConfirmed(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded accent-[var(--brand)]"
+              />
+              <span>I understand I will become an Admin and give up Owner permissions.</span>
+            </label>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-default)]">
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setTransferConfirmOpen(false)
+                  setTransferConfirmed(false)
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="danger"
+                disabled={!transferConfirmed}
+                loading={transferOwnershipMutation.isPending}
+              >
+                <ArrowRightLeft className="h-4 w-4" />
+                Transfer ownership
+              </Button>
+            </div>
+          </form>
+        )}
+      </Dialog>
     </div>
   )
 }

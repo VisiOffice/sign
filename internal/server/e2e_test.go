@@ -948,23 +948,6 @@ func TestExpiry(t *testing.T) {
 // The web app's document page downloads the finished files from
 // /api/envelopes/{id}/document?variant=signed|certificate (web/src/api/client.ts
 // getEnvelopePdf); the server serves them only at /api/envelopes/{id}/signed.pdf and
-// certificate.pdf, and the variant URL answers 404.
-func TestKnownBugWebDownloadsFinishedFiles(t *testing.T) {
-	knownBug(t, "web app requests ?variant=signed|certificate, which the server answers with 404")
-	a := newApp(t)
-	f := sendTwoSigners(t, a, nil)
-	f.sign(f.open(signer1), signer1)
-	a.drain()
-	f.sign(f.open(signer2), signer2)
-	a.drain()
-	for _, v := range []string{"signed", "certificate"} {
-		res, _ := a.do("GET", "/api/envelopes/"+f.id+"/document?variant="+v, "", nil)
-		if res.StatusCode != 200 {
-			t.Errorf("GET document?variant=%s = %d", v, res.StatusCode)
-		}
-	}
-}
-
 // The envelope API declares signed_document_sha256 and certificate_sha256 (and the web app
 // shows the first), but never fills them in.
 func TestKnownBugEnvelopeReportsFinishedHashes(t *testing.T) {
