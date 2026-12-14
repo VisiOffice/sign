@@ -36,6 +36,8 @@ internal/audit      append-only, hash-chained audit events
 internal/mail       outgoing mail (SMTP; SES via SMTP)
 internal/jobs       database-backed job queue (mail outbox, reminders, expiry, finalize)
 internal/web        embeds web/dist and serves the SPA
+internal/actor      who is calling (user or API key, org, role), carried in the request context
+internal/httpx      JSON responses and the one error shape every handler uses
 web                 the web app: Vite, React, TypeScript, TanStack Router/Query, Tailwind
 docs                architecture and self-hosting docs
 ```
@@ -65,6 +67,10 @@ Security and evidence properties. Do not weaken them.
 - Errors wrap with `fmt.Errorf("doing x: %w", err)`. No panics outside main.
 - Tests next to the code (`_test.go`), table-driven where it helps.
 - JSON APIs: snake_case fields, errors as `{"error": {"code": "...", "message": "..."}}`.
+- Migrations: one file per dialect (`internal/store/migrations/{sqlite,postgres}/NNNN_name.sql`), same
+  number in both. Use the number your work order gives you. Never edit a migration that is on `main`.
+- Feature packages expose `Routes(mux *http.ServeMux)` (or an `http.Handler`) and read the caller with
+  `actor.From(ctx)`. They do not edit `internal/server`; wiring does that.
 - Keep packages small and their exported surface minimal.
 - Every commit is signed off (DCO, see CONTRIBUTING.md).
 
