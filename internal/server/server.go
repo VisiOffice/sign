@@ -96,7 +96,8 @@ func newRoutes(d Deps) *routes {
 	// required), the public API (/v1/, API key required) and the SPA (/).
 	r.root.HandleFunc("GET /up", handleUp)
 	d.Auth.Routes(r.root)
-	d.Signing.PublicRoutes(r.root) // /sign/{token} and /api/sign/*: signer session, not a user session
+	d.Signing.PublicRoutes(r.root)  // /sign/{token} and /api/sign/*: signer session, not a user session
+	d.Finalize.PublicRoutes(r.root) // /download/{token}/…: a signer's finished files, no session
 
 	// These prefixes are never behind a session: what auth and signing do not serve is a
 	// JSON 404, not a 401.

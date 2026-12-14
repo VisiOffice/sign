@@ -78,7 +78,7 @@ func (s *Service) envelopeJob(ctx context.Context, j jobs.Job) error {
 			if p.issued != nil {
 				continue
 			}
-			if _, err = s.issue(ctx, tx, e, p, invitation, evidence{}); err != nil {
+			if _, _, err = s.issue(ctx, tx, e, p, invitation, evidence{}); err != nil {
 				return err
 			}
 		}
@@ -165,17 +165,17 @@ func (s *Service) maintain(ctx context.Context, tx *store.Tx, e envelopeState, p
 		if p.issued == nil || p.reminders >= e.maximum || now.Before(p.issued.AddDate(0, 0, e.interval)) {
 			continue
 		}
-		if _, err := s.issue(ctx, tx, e, p, reminder, evidence{}); err != nil {
+		if _, _, err := s.issue(ctx, tx, e, p, reminder, evidence{}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// Start seeds the recurring tick. The schedule row serializes concurrent starts
-// and fences a replayed tick from scheduling a second successor.
+// Start seeds the recurring tick, due at once on the queue's clock. The schedule row
+// serializes concurrent starts and fences a replayed tick from scheduling a second successor.
 func (s *Service) Start(ctx context.Context) error {
-	return s.db.InTx(ctx, func(tx *store.Tx) error { return s.schedule(ctx, tx, "", s.now()) })
+	return s.db.InTx(ctx, func(tx *store.Tx) error { return s.schedule(ctx, tx, "", time.Time{}) })
 }
 
 func (s *Service) schedule(ctx context.Context, tx *store.Tx, previous string, at time.Time) error {

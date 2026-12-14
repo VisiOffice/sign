@@ -113,6 +113,10 @@ func replaceSigners(ctx context.Context, tx *store.Tx, a actor.Actor, e Envelope
 	ids := map[string]string{}
 	kept := map[string]bool{}
 	bound := false
+	me, owner, err := ownsDraft(ctx, tx, a, e.ID)
+	if err != nil {
+		return nil, err
+	}
 	// Release the unique self-sign binding before moving it to another recipient.
 	if _, err := tx.ExecContext(ctx, "UPDATE signers SET user_id=NULL WHERE envelope_id=? AND status<>'signed'", e.ID); err != nil {
 		return nil, err
@@ -138,20 +142,20 @@ func replaceSigners(ctx context.Context, tx *store.Tx, a actor.Actor, e Envelope
 		name := strings.TrimSpace(input.Name)
 		userID := ""
 		if input.IsMe {
-			if bound || a.UserID == "" || a.UserID != e.creator {
+			if bound || !owner {
 				return nil, ValidationError("only the sender can bind their own signer")
 			}
 			var matches bool
-			err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id=? AND email_verified AND lower(email)=lower(?))`, a.UserID, email).Scan(&matches)
+			err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id=? AND email_verified AND lower(email)=lower(?))`, me, email).Scan(&matches)
 			if err != nil {
 				return nil, err
 			}
 			if !matches {
 				return nil, ValidationError("self-sign requires your verified account email")
 			}
-			userID = a.UserID
+			userID = me
 			bound = true
-		} else if prev.userID != "" && prev.userID != a.UserID && strings.EqualFold(email, prev.Email) {
+		} else if prev.userID != "" && prev.userID != me && strings.EqualFold(email, prev.Email) {
 			userID = prev.userID
 		}
 		if prev.Status == "signed" {
@@ -427,8 +431,8 @@ func enqueue(ctx context.Context, tx *store.Tx, id, kind string) error {
 	return err
 }
 func voidEnvelope(ctx context.Context, tx *store.Tx, a actor.Actor, e Envelope, reason string) error {
-	if e.Status != "sent" {
-		return StateError("only a sent envelope can be voided")
+	if e.Status != "sent" && e.Status != "draft" {
+		return StateError("only a draft or sent envelope can be voided")
 	}
 	if strings.TrimSpace(reason) == "" {
 		return ValidationError("a void reason is required")

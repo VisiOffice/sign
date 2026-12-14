@@ -700,9 +700,8 @@ func TestVoidWhileWaiting(t *testing.T) {
 	})
 }
 
-// TestReminderTick: a reminder is due one day after the link was issued. The signing package
-// has no injectable clock reachable from here (its clock is unexported and store.Now is
-// time.Now), so the test moves the issue time back a day and runs the real tick job.
+// TestReminderTick: a reminder is due one day after the link was issued. The test moves the
+// signing flow's clock forward a day and runs the real tick job.
 func TestReminderTick(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, db *store.DB) {
 		a := newAppOn(t, db)
@@ -729,9 +728,7 @@ func TestReminderTick(t *testing.T) {
 			t.Fatalf("reminder sent early (%d)", n)
 		}
 		// A day later.
-		if _, err := db.ExecContext(ctx, "UPDATE signers SET link_issued_at=? WHERE email=?", store.Now().Add(-25*time.Hour), signer1.Email); err != nil {
-			t.Fatal(err)
-		}
+		a.clock.advance(25 * time.Hour)
 		tick()
 		got := a.mailTo(mail.KindReminder, signer1.Email)
 		if len(got) != 1 {
@@ -768,9 +765,7 @@ func TestReminderTick(t *testing.T) {
 		}
 
 		// reminder_max caps it.
-		if _, err := db.ExecContext(ctx, "UPDATE signers SET link_issued_at=? WHERE email=?", store.Now().Add(-49*time.Hour), signer1.Email); err != nil {
-			t.Fatal(err)
-		}
+		a.clock.advance(49 * time.Hour)
 		tick()
 		if n := len(a.mailTo(mail.KindReminder, signer1.Email)); n != 2 {
 			t.Fatalf("%d reminders after reminder_max=1", n)
@@ -924,10 +919,8 @@ func TestExpiry(t *testing.T) {
 		token := linkToken(t, a.mailTo(mail.KindSigningRequest, signer1.Email)[0])
 		f.secrets = append(f.secrets, token)
 		ctx := context.Background()
-		past := store.Now().Add(-time.Minute)
-		if _, err := db.ExecContext(ctx, "UPDATE envelopes SET expires_at=? WHERE id=?", past, strings.TrimPrefix(f.id, "sr_")); err != nil {
-			t.Fatal(err)
-		}
+		// Sent envelopes expire after 14 days by default.
+		a.clock.advance(14*24*time.Hour + time.Minute)
 		if res, _ := f.browser().do("GET", "/sign/"+token, "", nil); res.Header.Get("Location") != "/sign?error=link_invalid" {
 			t.Fatalf("expired link → %q", res.Header.Get("Location"))
 		}
@@ -945,28 +938,25 @@ func TestExpiry(t *testing.T) {
 	})
 }
 
-// The web app's document page downloads the finished files from
-// /api/envelopes/{id}/document?variant=signed|certificate (web/src/api/client.ts
-// getEnvelopePdf); the server serves them only at /api/envelopes/{id}/signed.pdf and
-// The envelope API declares signed_document_sha256 and certificate_sha256 (and the web app
-// shows the first), but never fills them in.
-func TestKnownBugEnvelopeReportsFinishedHashes(t *testing.T) {
-	knownBug(t, "GET /api/envelopes/{id} leaves signed_document_sha256 and certificate_sha256 null")
-	a := newApp(t)
-	f := sendTwoSigners(t, a, nil)
-	f.sign(f.open(signer1), signer1)
-	a.drain()
-	f.sign(f.open(signer2), signer2)
-	a.drain()
-	_, signed := a.do("GET", "/api/envelopes/"+f.id+"/signed.pdf", "", nil)
-	_, cert := a.do("GET", "/api/envelopes/"+f.id+"/certificate.pdf", "", nil)
-	env := a.envelope(f.id)
-	if env.SignedSHA == nil || *env.SignedSHA != sha(signed) {
-		t.Errorf("signed_document_sha256 = %v, want %s", env.SignedSHA, sha(signed))
-	}
-	if env.CertificateSHA == nil || *env.CertificateSHA != sha(cert) {
-		t.Errorf("certificate_sha256 = %v, want %s", env.CertificateSHA, sha(cert))
-	}
+// The envelope API reports signed_document_sha256 and certificate_sha256 once finished.
+func TestEnvelopeReportsFinishedHashes(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		a := newAppOn(t, db)
+		f := sendTwoSigners(t, a, nil)
+		f.sign(f.open(signer1), signer1)
+		a.drain()
+		f.sign(f.open(signer2), signer2)
+		a.drain()
+		_, signed := a.do("GET", "/api/envelopes/"+f.id+"/signed.pdf", "", nil)
+		_, cert := a.do("GET", "/api/envelopes/"+f.id+"/certificate.pdf", "", nil)
+		env := a.envelope(f.id)
+		if env.SignedSHA == nil || *env.SignedSHA != sha(signed) {
+			t.Errorf("signed_document_sha256 = %v, want %s", env.SignedSHA, sha(signed))
+		}
+		if env.CertificateSHA == nil || *env.CertificateSHA != sha(cert) {
+			t.Errorf("certificate_sha256 = %v, want %s", env.CertificateSHA, sha(cert))
+		}
+	})
 }
 
 // TestTemplateSend: a template with two roles is used twice; each envelope is sent at once and
@@ -1122,31 +1112,34 @@ func TestParallelSignersAtOnce(t *testing.T) {
 	})
 }
 
-// Every completion email carries "Download signed PDF" and "Download completion certificate"
-// links (finalize/notify.go) to /api/envelopes/{id}/signed.pdf and certificate.pdf. Those need
-// a user session of the sender's organisation, so for a signer, who has no account, the links
-// answer 401. When the files exceed the attachment limit the links are all a signer gets.
-func TestKnownBugCompletionLinksWorkForSigners(t *testing.T) {
-	knownBug(t, "completion emails give signers download links that need a sender's session")
-	a := newApp(t)
-	f := sendTwoSigners(t, a, nil)
-	f.sign(f.open(signer1), signer1)
-	a.drain()
-	f.sign(f.open(signer2), signer2)
-	a.drain()
-	links := regexp.MustCompile(`https?://\S+\.pdf`)
-	for _, who := range []mail.Address{signer1, signer2} {
-		got := a.mailTo(mail.KindAllCompleted, who.Email)
-		if len(got) != 1 {
-			t.Fatalf("%d completion emails to %s", len(got), who.Email)
-		}
-		for _, link := range links.FindAllString(got[0].Text, -1) {
-			path := strings.TrimPrefix(link, a.base)
-			if res, _ := f.browser().do("GET", path, "", nil, "Origin", ""); res.StatusCode != 200 {
-				t.Errorf("%s's completion email links %s, which answers %d", who.Email, path, res.StatusCode)
+// A signer has no account: their completion email must not link the app's downloads, which
+// need a session, and any link it does carry (a signer download, when the files are too large
+// to attach) must work in a fresh browser. finalize's tests cover the over-the-cap case.
+func TestCompletionLinksWorkForSigners(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		a := newAppOn(t, db)
+		f := sendTwoSigners(t, a, nil)
+		f.sign(f.open(signer1), signer1)
+		a.drain()
+		f.sign(f.open(signer2), signer2)
+		a.drain()
+		links := regexp.MustCompile(`https?://\S+\.pdf`)
+		for _, who := range []mail.Address{signer1, signer2} {
+			got := a.mailTo(mail.KindAllCompleted, who.Email)
+			if len(got) != 1 {
+				t.Fatalf("%d completion emails to %s", len(got), who.Email)
+			}
+			if strings.Contains(got[0].Text+got[0].HTML, "/api/") {
+				t.Errorf("%s's completion email links a download that needs a session", who.Email)
+			}
+			for _, link := range links.FindAllString(got[0].Text, -1) {
+				path := strings.TrimPrefix(link, a.base)
+				if res, _ := f.browser().do("GET", path, "", nil, "Origin", ""); res.StatusCode != 200 {
+					t.Errorf("%s's completion email links %s, which answers %d", who.Email, path, res.StatusCode)
+				}
 			}
 		}
-	}
+	})
 }
 
 // TestEveryFieldKindFinalizes: what the signing API accepts, finalize must stamp. One signer

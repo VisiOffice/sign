@@ -67,7 +67,7 @@ func (s *Service) uploadDocument(w http.ResponseWriter, r *http.Request, a actor
 	if !ok {
 		return nil
 	}
-	doc, err := s.upload(r.Context(), a, u)
+	doc, err := s.Upload(r.Context(), a, u)
 	if err != nil {
 		return err
 	}
@@ -87,7 +87,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request, a actor.Actor) 
 		if !ok {
 			return nil
 		}
-		d, err := s.upload(ctx, a, u)
+		d, err := s.Upload(ctx, a, u)
 		if err != nil {
 			return err
 		}
@@ -141,9 +141,7 @@ func (s *Service) detail(w http.ResponseWriter, r *http.Request, a actor.Actor) 
 		if !httpx.ReadJSON(w, r, &req) {
 			return nil
 		}
-		result, err = s.mutate(ctx, a, id, func(tx *store.Tx, e Envelope) error {
-			return voidEnvelope(ctx, tx, a, e, req.Reason)
-		})
+		result, err = s.Void(ctx, a, id, req.Reason)
 	case "POST /api/envelopes/{id}/self-sign":
 		var req struct {
 			Fields  []Submission `json:"fields"`
@@ -152,9 +150,7 @@ func (s *Service) detail(w http.ResponseWriter, r *http.Request, a actor.Actor) 
 		if !httpx.ReadJSON(w, r, &req) {
 			return nil
 		}
-		result, err = s.mutate(ctx, a, id, func(tx *store.Tx, e Envelope) error {
-			return selfSign(ctx, tx, a, e, req.Fields, req.Consent)
-		})
+		result, err = s.SelfSign(ctx, a, id, req.Fields, req.Consent)
 	case "DELETE /api/envelopes/{id}":
 		if err = s.DeleteDraft(ctx, a, id); err != nil {
 			return err
@@ -162,7 +158,7 @@ func (s *Service) detail(w http.ResponseWriter, r *http.Request, a actor.Actor) 
 		w.WriteHeader(204)
 		return nil
 	default:
-		result, err = s.mutate(ctx, a, id, nil)
+		result, err = s.Get(ctx, a, id)
 	}
 	if err != nil {
 		return err
@@ -197,102 +193,18 @@ func (s *Service) download(w http.ResponseWriter, r *http.Request, a actor.Actor
 
 func (s *Service) list(w http.ResponseWriter, r *http.Request, a actor.Actor) error {
 	params := r.URL.Query()
-	query := selectEnvelope + " WHERE e.org_id=? AND e.deleted_at IS NULL"
-	args := []any{a.OrgID}
-	switch params.Get("tab") {
-	case "":
-	case "waiting":
-		query += " AND status='sent'"
-	case "draft":
-		query += " AND status='draft'"
-	case "completed":
-		query += " AND status IN ('completed','voided','declined','expired')"
-	default:
-		return ValidationError("invalid tab")
-	}
-	switch v := params.Get("status"); v {
-	case "":
-	case "waiting":
-		query += " AND status='sent'"
-	case "draft", "sent", "completed", "declined", "voided", "expired":
-		query += " AND status=?"
-		args = append(args, v)
-	default:
-		return ValidationError("invalid status")
-	}
-	if q := strings.ToLower(strings.TrimSpace(params.Get("q"))); q != "" {
-		q = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(q)
-		match := "%" + q + "%"
-		query += ` AND (lower(title) LIKE ? ESCAPE '!' OR EXISTS (SELECT 1 FROM signers s WHERE s.envelope_id=e.id AND (lower(s.name) LIKE ? ESCAPE '!' OR lower(s.email) LIKE ? ESCAPE '!')))`
-		args = append(args, match, match, match)
-	}
-	if cursor := params.Get("cursor"); cursor != "" {
-		id, ok := strings.CutPrefix(cursor, "sr_")
-		if !ok || id == "" {
-			return ValidationError("invalid cursor")
-		}
-		query += " AND e.id<?"
-		args = append(args, id)
-	}
-	limit := 50
+	o := ListOptions{Tab: params.Get("tab"), Status: params.Get("status"), Query: params.Get("q"), Cursor: params.Get("cursor")}
 	if value := params.Get("limit"); value != "" {
 		n, err := strconv.Atoi(value)
 		if err != nil || n < 1 || n > 100 {
 			return ValidationError("limit must be between 1 and 100")
 		}
-		limit = n
+		o.Limit = n
 	}
-	query += " ORDER BY e.id DESC LIMIT ?"
-	args = append(args, limit+1)
-	counts := map[string]int{}
-	envelopes := []summary{}
-	var cursor *string
-	ctx := r.Context()
-	err := s.db.InTx(ctx, func(tx *store.Tx) error {
-		var draft, waiting, completed int
-		if err := tx.QueryRowContext(ctx, `SELECT count(CASE WHEN status='draft' THEN 1 END),count(CASE WHEN status='sent' THEN 1 END),count(CASE WHEN status NOT IN ('draft','sent') THEN 1 END) FROM envelopes WHERE org_id=? AND deleted_at IS NULL`, a.OrgID).Scan(&draft, &waiting, &completed); err != nil {
-			return err
-		}
-		counts["draft"], counts["waiting"], counts["completed"] = draft, waiting, completed
-		rows, err := tx.QueryContext(ctx, query, args...)
-		if err != nil {
-			return err
-		}
-		var page []Envelope
-		for rows.Next() {
-			e, err := scanEnvelope(rows)
-			if err != nil {
-				rows.Close()
-				return err
-			}
-			page = append(page, e)
-		}
-		rows.Close()
-		if err = rows.Err(); err != nil {
-			return err
-		}
-		if len(page) > limit {
-			page = page[:limit]
-			next := "sr_" + page[limit-1].ID
-			cursor = &next
-		}
-		ids := make([]string, len(page))
-		for i, e := range page {
-			ids[i] = e.ID
-		}
-		signers, err := signersByEnvelope(ctx, tx, ids)
-		if err != nil {
-			return err
-		}
-		for _, e := range page {
-			e.present(a, signers[e.ID])
-			envelopes = append(envelopes, e.summary)
-		}
-		return nil
-	})
+	result, err := s.List(r.Context(), a, o)
 	if err != nil {
 		return err
 	}
-	httpx.JSON(w, 200, map[string]any{"counts": counts, "envelopes": envelopes, "next_cursor": cursor})
+	httpx.JSON(w, 200, map[string]any{"counts": result.Counts, "envelopes": result.Envelopes, "next_cursor": result.NextCursor})
 	return nil
 }

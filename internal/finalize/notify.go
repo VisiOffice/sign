@@ -11,29 +11,23 @@ import (
 	"github.com/VisiOffice/sign/internal/webhook"
 )
 
+// notify emails the finished files to the sender and every signer. The sender gets them
+// attached as far as the attachment cap allows, with links to the app's downloads, which need
+// their session. A signer has no account: they get the files attached, and only when the
+// files are over the cap, a signer-scoped download link (see downloads.go) for what is missing.
 func (s *Service) notify(ctx context.Context, tx *store.Tx, org string, d certificate.Data, signed, cert mail.BlobAttachment) error {
 	id := "sr_" + d.EnvelopeID
-	url := strings.TrimRight(s.baseURL, "/") + "/api/envelopes/" + id + "/"
-	var to []mail.Address
-	if d.Sender.Email != "" {
-		to = append(to, mail.Address{Name: d.Sender.Name, Email: d.Sender.Email})
-	}
-	for _, p := range d.Signers {
-		to = append(to, mail.Address{Name: p.Name, Email: p.Email})
-	}
+	base := strings.TrimRight(s.baseURL, "/")
 	files := []mail.BlobAttachment{signed, cert}
-	// When only the document fits, use the template with download links and attach that file.
-	signedOnly := signed.Size <= mail.DefaultMaxAttachmentBytes && signed.Size+cert.Size > mail.DefaultMaxAttachmentBytes
+	// When only the document fits, attach it and link both files.
+	fits := signed.Size+cert.Size <= mail.DefaultMaxAttachmentBytes
+	signedOnly := !fits && signed.Size <= mail.DefaultMaxAttachmentBytes
 	seen := map[string]bool{}
-	for _, addr := range to {
-		if seen[addr.Email] {
-			continue
-		}
-		seen[addr.Email] = true
+	send := func(addr mail.Address, links string, marker string) error {
 		addr.Name = mailHeader(addr.Name)
-		data := mail.AllCompletedData{
-			To: addr, DocumentTitle: mailHeader(d.DocumentTitle), CompletedAt: d.CompletedAt,
-			DocumentURL: url + "signed.pdf", CertificateURL: url + "certificate.pdf", BlobAttachments: files,
+		data := mail.AllCompletedData{To: addr, DocumentTitle: mailHeader(d.DocumentTitle), CompletedAt: d.CompletedAt, BlobAttachments: files}
+		if links != "" {
+			data.DocumentURL, data.CertificateURL = links+"signed.pdf", links+"certificate.pdf"
 		}
 		if signedOnly {
 			data.BlobAttachments = nil
@@ -45,7 +39,32 @@ func (s *Service) notify(ctx context.Context, tx *store.Tx, org string, d certif
 		if signedOnly {
 			msg.BlobAttachments = files[:1]
 		}
-		if _, err := mail.Enqueue(ctx, tx, msg); err != nil {
+		if marker != "" {
+			msg.Text = marker + "\n" + msg.Text
+		}
+		_, err = mail.Enqueue(ctx, tx, msg)
+		return err
+	}
+	if d.Sender.Email != "" {
+		seen[d.Sender.Email] = true
+		if err := send(mail.Address{Name: d.Sender.Name, Email: d.Sender.Email}, base+"/api/envelopes/"+id+"/", ""); err != nil {
+			return err
+		}
+	}
+	for _, p := range d.Signers {
+		if seen[p.Email] {
+			continue
+		}
+		seen[p.Email] = true
+		links, marker := "", ""
+		if !fits {
+			grant, err := s.grantDownload(ctx, tx, d.EnvelopeID, p.Email, d.CompletedAt)
+			if err != nil {
+				return err
+			}
+			links, marker = base+pendingDownload(grant), downloadPrefix+grant
+		}
+		if err := send(mail.Address{Name: p.Name, Email: p.Email}, links, marker); err != nil {
 			return err
 		}
 	}

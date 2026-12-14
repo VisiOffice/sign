@@ -30,7 +30,10 @@ type pageSize struct {
 	Width  float64 `json:"width"`
 	Height float64 `json:"height"`
 }
-type document struct {
+
+// Document is an uploaded original: one version of a document, with its page sizes in points
+// and, for Markdown, the fields its tokens suggest.
+type Document struct {
 	ID          string      `json:"id"`
 	VersionID   string      `json:"version_id"`
 	Title       string      `json:"title"`
@@ -81,12 +84,20 @@ func dimensions(ctx context.Context, data []byte) ([]pageSize, error) {
 	return sizes, nil
 }
 
+// Source is a document to upload: a PDF, or Markdown that is rendered to a PDF and whose field
+// tokens become suggested fields. Set exactly one of PDF and Markdown.
+type Source struct {
+	Title    string
+	PDF      []byte
+	Markdown []byte
+}
+
 type upload struct {
 	title, kind string
 	data        []byte
 }
 
-func readUpload(w http.ResponseWriter, r *http.Request) (upload, bool) {
+func readUpload(w http.ResponseWriter, r *http.Request) (Source, bool) {
 	var u upload
 	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if contentType == "application/json" {
@@ -95,15 +106,15 @@ func readUpload(w http.ResponseWriter, r *http.Request) (upload, bool) {
 			Markdown string `json:"markdown"`
 		}
 		if !httpx.ReadJSON(w, r, &req) {
-			return u, false
+			return Source{}, false
 		}
-		return upload{req.Title, "markdown", []byte(req.Markdown)}, true
+		return Source{Title: req.Title, Markdown: []byte(req.Markdown)}, true
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxUpload+(1<<16))
 	reader, err := r.MultipartReader()
 	if err != nil {
 		writeError(w, ValidationError("expected a multipart file or JSON markdown"))
-		return u, false
+		return Source{}, false
 	}
 	var name string
 	for {
@@ -113,18 +124,18 @@ func readUpload(w http.ResponseWriter, r *http.Request) (upload, bool) {
 		}
 		if err != nil {
 			uploadError(w, err)
-			return u, false
+			return Source{}, false
 		}
 		switch part.FormName() {
 		case "file", "markdown":
 			if u.kind != "" {
 				writeError(w, ValidationError("expected one document"))
-				return u, false
+				return Source{}, false
 			}
 			u.data, err = io.ReadAll(io.LimitReader(part, maxUpload+1))
 			if len(u.data) > maxUpload {
 				uploadError(w, &http.MaxBytesError{})
-				return u, false
+				return Source{}, false
 			}
 			name = part.FileName()
 			u.kind = "pdf"
@@ -138,19 +149,22 @@ func readUpload(w http.ResponseWriter, r *http.Request) (upload, bool) {
 			b, err = io.ReadAll(io.LimitReader(part, 4097))
 			if len(b) > 4096 {
 				writeError(w, ValidationError("title is too long"))
-				return u, false
+				return Source{}, false
 			}
 			u.title = string(b)
 		}
 		if err != nil {
 			uploadError(w, err)
-			return u, false
+			return Source{}, false
 		}
 	}
 	if strings.TrimSpace(u.title) == "" {
 		u.title = strings.TrimSuffix(name, filepath.Ext(name))
 	}
-	return u, true
+	if u.kind == "markdown" {
+		return Source{Title: u.title, Markdown: u.data}, true
+	}
+	return Source{Title: u.title, PDF: u.data}, true
 }
 func uploadError(w http.ResponseWriter, err error) {
 	var large *http.MaxBytesError
@@ -160,17 +174,32 @@ func uploadError(w http.ResponseWriter, err error) {
 	}
 	writeError(w, ValidationError("invalid multipart upload"))
 }
-func (s *Service) upload(ctx context.Context, a actor.Actor, u upload) (document, error) {
-	d := document{ID: store.NewID(), VersionID: store.NewID(), Title: strings.TrimSpace(u.title), Kind: u.kind, Suggestions: []Placement{}}
+
+// Upload stores src as a new document of a's organisation: the PDF (or the rendered Markdown)
+// is checked, stored write-once under its SHA-256, and recorded with its page sizes.
+func (s *Service) Upload(ctx context.Context, a actor.Actor, src Source) (Document, error) {
+	if a.OrgID == "" || caller(a).ID == "" {
+		return Document{}, errors.New("envelope: upload needs an authenticated caller")
+	}
+	d := Document{ID: store.NewID(), VersionID: store.NewID(), Title: strings.TrimSpace(src.Title), Kind: "pdf", Suggestions: []Placement{}}
 	if d.Title == "" {
 		d.Title = "Untitled"
 	}
-	if len(u.data) == 0 {
+	data := src.PDF
+	if src.Markdown != nil {
+		if src.PDF != nil {
+			return d, ValidationError("expected one document")
+		}
+		d.Kind, data = "markdown", src.Markdown
+	}
+	if len(data) == 0 {
 		return d, ValidationError("document is empty")
 	}
-	data := u.data
+	if len(data) > maxUpload {
+		return d, ValidationError("document exceeds the upload limit")
+	}
 	var source any
-	if u.kind == "markdown" {
+	if d.Kind == "markdown" {
 		if !utf8.Valid(data) {
 			return d, ValidationError("markdown must be UTF-8")
 		}

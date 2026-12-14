@@ -45,11 +45,10 @@ func setup(t *testing.T, db *store.DB) *fixture {
 		t.Fatal(err)
 	}
 	f := &fixture{t: t, db: db, memory: mail.NewMemoryTransport(), mux: http.NewServeMux(), now: store.Now(), org: "org"}
-	f.s, err = New(db, disk, origin, f.memory)
+	f.s, err = New(db, disk, origin, f.memory, Options{Now: func() time.Time { return f.now }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.s.now = func() time.Time { return f.now }
 	logger := slog.New(slog.NewTextHandler(&f.logs, nil))
 	old := slog.Default()
 	slog.SetDefault(logger)

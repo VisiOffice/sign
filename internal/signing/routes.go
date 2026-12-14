@@ -222,68 +222,39 @@ func (s *Service) senderLink(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx := r.Context()
 	id := strings.TrimPrefix(r.PathValue("id"), "sr_")
 	sid := r.PathValue("signer_id")
-	kind := copyLink
-	if sid == "" {
-		kind = reminder
-		var req struct {
-			SignerID string `json:"signer_id"`
-		}
-		if r.ContentLength != 0 && !httpx.ReadJSON(w, r, &req) {
+	if sid != "" {
+		l, err := s.issueLinks(r.Context(), who, id, strings.TrimPrefix(sid, "sig_"), copyLink, requestEvidence(r))
+		if err != nil {
+			writeError(w, err)
 			return
 		}
-		sid = req.SignerID
+		httpx.JSON(w, 200, map[string]string{"url": l.url})
+		return
 	}
-	filter := sid != ""
-	sid = strings.TrimPrefix(sid, "sig_")
-	count := 0
-	var link string
-	err := s.db.InTx(ctx, func(tx *store.Tx) error {
-		e, err := load(ctx, tx, id)
-		if err != nil {
-			return err
-		}
-		if e.org != who.OrgID {
-			return store.ErrNotFound
-		}
-		if !e.active(s.now()) {
-			return inactive
-		}
-		ps, err := recipients(ctx, tx, e.id)
-		if err != nil {
-			return err
-		}
-		for _, p := range current(e, ps) {
-			if filter && p.id != sid {
-				continue
-			}
-			link, err = s.issue(ctx, tx, e, p, kind, requestEvidence(r))
-			if err != nil {
-				return err
-			}
-			count++
-		}
-		if count == 0 && filter {
-			return turn
-		}
-		return nil
-	})
+	var req struct {
+		SignerID string `json:"signer_id"`
+	}
+	if r.ContentLength != 0 && !httpx.ReadJSON(w, r, &req) {
+		return
+	}
+	sid = strings.TrimPrefix(req.SignerID, "sig_")
+	if req.SignerID != "" && sid == "" {
+		writeError(w, turn)
+		return
+	}
+	l, err := s.issueLinks(r.Context(), who, id, sid, reminder, requestEvidence(r))
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	if kind == copyLink {
-		httpx.JSON(w, 200, map[string]string{"url": link})
-		return
-	}
-	httpx.JSON(w, 200, map[string]int{"sent": count})
+	httpx.JSON(w, 200, map[string]int{"sent": l.count})
 }
 
 func sender(w http.ResponseWriter, r *http.Request) (actor.Actor, bool) {
 	who, ok := actor.From(r.Context())
-	if !ok || who.OrgID == "" || (who.UserID == "" && who.KeyID == "") {
+	if !ok || !validSender(who) {
 		httpx.Error(w, 401, "unauthenticated", "Authentication required.")
 		return actor.Actor{}, false
 	}

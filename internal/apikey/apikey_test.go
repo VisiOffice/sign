@@ -360,3 +360,37 @@ func TestInvalidCreate(t *testing.T) {
 		}
 	})
 }
+
+// Keys imported from the previous system are vsk_ and 48 hex digits, stored as the SHA-256
+// of the whole value. They authenticate through the same middleware and fail the same way.
+func TestLegacyKey(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		f := setup(t, db)
+		const key = "vsk_0123456789abcdef0123456789abcdef0123456789abcdef"
+		sum := sha256.Sum256([]byte(key))
+		id := store.NewID()
+		f.exec(t, `INSERT INTO api_keys (id, org_id, name, prefix, last4, hash_kind, hash, created_by, created_at)
+			VALUES (?, ?, 'imported', ?, ?, 'sha256', ?, ?, ?)`, id, f.admin.OrgID, key[:12], key[len(key)-4:],
+			hex.EncodeToString(sum[:]), f.admin.UserID, f.now)
+		w := f.request(actor.Actor{}, "GET", "/v1/whoami", "", "Bearer "+key)
+		status(t, w, http.StatusOK)
+		var got actor.Actor
+		decode(t, w, &got)
+		if got != (actor.Actor{Via: actor.ViaAPIKey, OrgID: f.admin.OrgID, Role: "admin", KeyID: id}) {
+			t.Fatalf("legacy key acted as %+v", got)
+		}
+		reference := f.request(actor.Actor{}, "GET", "/v1/whoami", "")
+		for _, bad := range []string{
+			key[:len(key)-1], key + "0", key[:len(key)-1] + "g", "vsk_" + strings.Repeat("0", 48),
+			"VSK_" + key[4:], "vsk_live_" + key[4:],
+		} {
+			w := f.request(actor.Actor{}, "GET", "/v1/whoami", "", "Bearer "+bad)
+			status(t, w, http.StatusUnauthorized)
+			if w.Body.String() != reference.Body.String() || !reflect.DeepEqual(w.Header(), reference.Header()) {
+				t.Fatalf("legacy failure for %q differs from the reference 401", bad)
+			}
+		}
+		f.exec(t, "UPDATE api_keys SET revoked_at = ? WHERE id = ?", f.now, id)
+		status(t, f.request(actor.Actor{}, "GET", "/v1/whoami", "", "Bearer "+key), http.StatusUnauthorized)
+	})
+}

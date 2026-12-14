@@ -33,7 +33,8 @@ type StateError string
 
 func (e StateError) Error() string { return string(e) }
 
-type summary struct {
+// Summary is an envelope as lists present it.
+type Summary struct {
 	ID          string     `json:"id"`
 	Title       string     `json:"title"`
 	Status      string     `json:"status"`
@@ -51,7 +52,7 @@ type summary struct {
 // Envelope is an envelope as the API presents it: public "sr_" and "sig_" ids, signers, fields
 // and the audit trail.
 type Envelope struct {
-	summary
+	Summary
 	DocumentID       string      `json:"document_id"`
 	VersionID        string      `json:"document_version_id"`
 	Message          string      `json:"message"`
@@ -231,15 +232,15 @@ func record(ctx context.Context, tx *store.Tx, id string, action audit.Action, w
 	if email.Valid {
 		meta["actor_email"] = email.String
 	}
-	ip, _ := ctx.Value(requestIPKey{}).(string)
-	_, err = audit.Append(ctx, audit.InTx(tx), id, audit.Event{Action: action, Actor: who, Metadata: meta, IP: ip})
+	_, err = audit.Append(ctx, audit.InTx(tx), id, audit.Event{Action: action, Actor: who, Metadata: meta, IP: ClientIP(ctx)})
 	return err
 }
 
-func (e *Envelope) present(a actor.Actor, signers []Signer) {
+// present converts to public ids. me is the user the caller acts for (see actingUser), or "".
+func (e *Envelope) present(me string, signers []Signer) {
 	for i := range signers {
 		s := &signers[i]
-		s.IsMe = a.UserID != "" && s.userID == a.UserID
+		s.IsMe = me != "" && s.userID == me
 		if s.Status == "viewed" {
 			s.Status = "waiting"
 		}
@@ -253,9 +254,12 @@ func (e *Envelope) present(a actor.Actor, signers []Signer) {
 	e.ID = "sr_" + e.ID
 }
 
-func (e *Envelope) load(ctx context.Context, tx *store.Tx, a actor.Actor) error {
+func (e *Envelope) load(ctx context.Context, tx *store.Tx, me string) error {
 	signers, err := readSigners(ctx, tx, e.ID)
 	if err != nil {
+		return err
+	}
+	if err = e.loadFinished(ctx, tx); err != nil {
 		return err
 	}
 
@@ -289,8 +293,30 @@ func (e *Envelope) load(ctx context.Context, tx *store.Tx, a actor.Actor) error 
 		}
 		e.Events = append(e.Events, ev)
 	}
-	e.present(a, signers)
+	e.present(me, signers)
 	return nil
+}
+
+// loadFinished reports the SHA-256 of the signed PDF and certificate once they are published.
+func (e *Envelope) loadFinished(ctx context.Context, q store.Querier) error {
+	rows, err := q.QueryContext(ctx, "SELECT filename,sha256 FROM finished_files WHERE envelope_id=?", e.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, sum string
+		if err := rows.Scan(&name, &sum); err != nil {
+			return err
+		}
+		switch name {
+		case "signed.pdf":
+			e.SignedSHA = &sum
+		case "certificate.pdf":
+			e.CertificateSHA = &sum
+		}
+	}
+	return rows.Err()
 }
 
 func nullable(s string) any {

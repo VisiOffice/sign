@@ -84,6 +84,25 @@ type app struct {
 	mail      *mail.MemoryTransport
 	signer    *signing.Service
 	envelopes *envelope.Service
+	clock     *clock // the signing flow's clock: link lifetimes, reminders, expiry
+}
+
+// clock is real time moved forward by what tests skip.
+type clock struct {
+	mu     sync.Mutex
+	offset time.Duration
+}
+
+func (c *clock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return store.Now().Add(c.offset)
+}
+
+func (c *clock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.offset += d
 }
 
 func newApp(t *testing.T) *app {
@@ -111,7 +130,8 @@ func newAppOn(t *testing.T, db *store.DB) *app {
 	queue := jobs.New(db, jobs.Options{Logger: logger, PollInterval: 10 * time.Millisecond, BaseBackoff: 50 * time.Millisecond})
 	transport := mail.NewMemoryTransport()
 	envelopes := envelope.New(db, files)
-	signer, err := signing.New(db, files, base, transport)
+	clk := &clock{}
+	signer, err := signing.New(db, files, base, transport, signing.Options{Now: clk.now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +142,7 @@ func newAppOn(t *testing.T, db *store.DB) *app {
 	if err := finisher.Register(queue); err != nil {
 		t.Fatal(err)
 	}
-	outbox := mail.NewOutbox(db, signer.DeliveryTransport(transport), mail.OutboxOptions{Blobs: files, Logger: logger})
+	outbox := mail.NewOutbox(db, finisher.DeliveryTransport(signer.DeliveryTransport(transport)), mail.OutboxOptions{Blobs: files, Logger: logger})
 	if err := RegisterMail(queue, db, outbox); err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +166,7 @@ func newAppOn(t *testing.T, db *store.DB) *app {
 	t.Cleanup(srv.Close)
 
 	return &app{t: t, base: base, db: db, auth: a, client: newBrowserClient(t), logs: logs,
-		queue: queue, mail: transport, signer: signer, envelopes: envelopes}
+		queue: queue, mail: transport, signer: signer, envelopes: envelopes, clock: clk}
 }
 
 // newBrowserClient is a client with its own cookie jar that, like a browser, does not follow

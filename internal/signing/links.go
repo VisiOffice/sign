@@ -23,7 +23,7 @@ const (
 
 // Replacing the generation revokes even sessions already exchanged from the old link.
 // The mail outbox holds a delivery reference. Only its transport mints the bearer.
-func (s *Service) issue(ctx context.Context, tx *store.Tx, e envelopeState, p recipient, kind issueKind, req evidence) (string, error) {
+func (s *Service) issue(ctx context.Context, tx *store.Tx, e envelopeState, p recipient, kind issueKind, req evidence) (string, time.Time, error) {
 	now := s.now()
 	exp := now.Add(14 * 24 * time.Hour)
 	if e.expires != nil && e.expires.Before(exp) {
@@ -31,7 +31,7 @@ func (s *Service) issue(ctx context.Context, tx *store.Tx, e envelopeState, p re
 	}
 	gen := store.NewID()
 	if _, err := tx.ExecContext(ctx, "DELETE FROM signer_links WHERE signer_id=?", p.id); err != nil {
-		return "", err
+		return "", exp, err
 	}
 	var digest any
 	var link string
@@ -41,10 +41,10 @@ func (s *Service) issue(ctx context.Context, tx *store.Tx, e envelopeState, p re
 		link = s.origin + "/sign/" + raw
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO signer_links(signer_id,generation,token_hash,expires_at) VALUES(?,?,?,?)", p.id, gen, digest, exp); err != nil {
-		return "", err
+		return "", exp, err
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE signers SET link_issued_at=? WHERE id=?", now, p.id); err != nil {
-		return "", err
+		return "", exp, err
 	}
 	if kind != copyLink {
 		placeholder := s.origin + "/sign/pending-" + gen
@@ -56,22 +56,22 @@ func (s *Service) issue(ctx context.Context, tx *store.Tx, e envelopeState, p re
 			msg, err = mail.SigningRequest(mail.SigningRequestData{To: p.to, DocumentTitle: e.title, SenderName: e.sender.Name, SenderEmail: e.sender.Email, Message: e.message, SigningURL: placeholder, ExpiresAt: exp})
 		}
 		if err != nil {
-			return "", err
+			return "", exp, err
 		}
 		msg.Text = deliveryPrefix + gen + "\n" + msg.Text
 		if _, err = mail.Enqueue(ctx, tx, msg); err != nil {
-			return "", err
+			return "", exp, err
 		}
 		count := 0
 		if kind == reminder {
 			count = 1
 		}
 		if _, err = tx.ExecContext(ctx, "UPDATE signers SET notified_at=?,reminder_count=reminder_count+? WHERE id=?", now, count, p.id); err != nil {
-			return "", err
+			return "", exp, err
 		}
 	}
 	err := s.record(ctx, tx, e.id, p.id, audit.ActionSignerReminded, req, map[string]any{"operation": "link_issued", "purpose": string(kind)})
-	return link, err
+	return link, exp, err
 }
 
 const deliveryPrefix = "VisiSign signing delivery "
@@ -151,15 +151,33 @@ func (d delivery) Send(ctx context.Context, m mail.Message) error {
 	return nil
 }
 
-func signerCookie(value string) *http.Cookie {
-	return &http.Cookie{Name: cookieName, Value: value, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode}
+func signerCookie(value string, embedded bool) *http.Cookie {
+	c := &http.Cookie{Name: cookieName, Value: value, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode}
+	if embedded {
+		c.SameSite, c.Partitioned = http.SameSiteNoneMode, true
+	}
+	return c
 }
 
 func (s *Service) exchange(w http.ResponseWriter, r *http.Request) {
+	target := "/sign?error=link_invalid"
+	if s.StartSession(w, r, r.PathValue("token"), false) {
+		target = "/sign"
+	}
+	w.Header().Set("Location", target)
+	w.WriteHeader(http.StatusSeeOther)
+}
+
+// StartSession exchanges a signing link token for a signer session, as following the link
+// does: it sets the signer session cookie on w and reports true. Otherwise it clears any signer
+// cookie the browser holds (so it cannot go on signing another envelope) and reports false.
+// Either way the response is marked no-store and no-referrer; the caller writes the rest.
+//
+// An embedded session's cookie is Partitioned and SameSite=None so the signing pages work in a
+// third-party iframe; the caller serves the framed page and its framing policy.
+func (s *Service) StartSession(w http.ResponseWriter, r *http.Request, raw string, embedded bool) bool {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "no-store")
-	target := "/sign?error=link_invalid"
-	raw := r.PathValue("token")
 	if len(raw) == 43 {
 		var session string
 		var expiry time.Time
@@ -190,21 +208,18 @@ func (s *Service) exchange(w http.ResponseWriter, r *http.Request) {
 			return err
 		})
 		if err == nil {
-			cookie := signerCookie(session)
+			cookie := signerCookie(session, embedded)
 			cookie.Expires = expiry
 			http.SetCookie(w, cookie)
-			target = "/sign"
+			return true
 		}
 	}
 	// An invalid navigation must not leave the browser signing a different
 	// envelope under a previously exchanged cookie.
-	if target != "/sign" {
-		if _, err := r.Cookie(cookieName); err == nil {
-			cookie := signerCookie("")
-			cookie.MaxAge = -1
-			http.SetCookie(w, cookie)
-		}
+	if _, err := r.Cookie(cookieName); err == nil {
+		cookie := signerCookie("", embedded)
+		cookie.MaxAge = -1
+		http.SetCookie(w, cookie)
 	}
-	w.Header().Set("Location", target)
-	w.WriteHeader(http.StatusSeeOther)
+	return false
 }

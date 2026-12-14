@@ -366,8 +366,15 @@ func (s *Service) NextSigners(ctx context.Context, id string) ([]Signer, error) 
 }
 
 func selfSign(ctx context.Context, tx *store.Tx, a actor.Actor, e Envelope, values []Submission, consent string) error {
-	if a.Via == actor.ViaAPIKey || a.UserID == "" || a.UserID != e.creator {
+	// Signing is the sender's own act in their own session; an API key only prepares the draft.
+	if a.Via != actor.ViaSession || a.UserID == "" {
 		return store.ErrNotFound
+	}
+	if owner, err := senderUser(ctx, tx, e.ID); err != nil || owner != a.UserID {
+		if err == nil {
+			err = store.ErrNotFound
+		}
+		return err
 	}
 	var id string
 	if err := tx.QueryRowContext(ctx, "SELECT id FROM signers WHERE envelope_id=? AND user_id=?", e.ID, a.UserID).Scan(&id); err != nil {

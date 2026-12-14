@@ -40,9 +40,15 @@ type Service struct {
 	transport mail.Transport
 }
 
+// Options adjusts a Service. The zero value is the production default.
+type Options struct {
+	// Now is the clock for link and session lifetimes, reminders and expiry; nil is store.Now.
+	Now func() time.Time
+}
+
 // New takes the public origin and the transport used for email codes. Wire
 // DeliveryTransport around the outbox transport when registering mail.send.
-func New(db *store.DB, blobs blob.Store, baseURL string, transport mail.Transport) (*Service, error) {
+func New(db *store.DB, blobs blob.Store, baseURL string, transport mail.Transport, o Options) (*Service, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("signing: invalid public origin")
@@ -54,7 +60,11 @@ func New(db *store.DB, blobs blob.Store, baseURL string, transport mail.Transpor
 	} else {
 		host = strings.TrimSuffix(host, ":80")
 	}
-	return &Service{db: db, blobs: blobs, envelopes: envelope.New(db, blobs), origin: u.Scheme + "://" + host, now: store.Now, transport: transport}, nil
+	now := o.Now
+	if now == nil {
+		now = store.Now
+	}
+	return &Service{db: db, blobs: blobs, envelopes: envelope.New(db, blobs), origin: u.Scheme + "://" + host, now: now, transport: transport}, nil
 }
 
 func token() string {
@@ -137,10 +147,10 @@ func load(ctx context.Context, tx *store.Tx, id string) (envelopeState, error) {
 	var e envelopeState
 	q := `SELECT e.id,e.org_id,e.title,e.message,e.status,e.signing_order,o.name,
 		v.blob_key,v.sha256,v.page_count,e.reminder_interval_days,e.reminder_max,e.email_code_required,
-		e.expires_at,e.voided_at,coalesce(e.void_reason,''),coalesce(u.display_name,k.name,''),coalesce(u.email,'')
+		e.expires_at,e.voided_at,coalesce(e.void_reason,''),coalesce(u.display_name,(SELECT k.name FROM api_keys k WHERE k.id=e.created_by),''),coalesce(u.email,'')
 		FROM envelopes e JOIN document_versions v ON v.id=e.document_version_id
-		JOIN organizations o ON o.id=e.org_id LEFT JOIN api_keys k ON k.id=e.created_by AND k.org_id=e.org_id
-		LEFT JOIN users u ON u.id=coalesce(k.created_by,e.created_by)
+		JOIN organizations o ON o.id=e.org_id JOIN envelope_senders es ON es.envelope_id=e.id
+		LEFT JOIN users u ON u.id=es.user_id
 		WHERE e.id=? AND e.deleted_at IS NULL`
 	if tx.Dialect() == store.Postgres {
 		q += " FOR UPDATE OF e"

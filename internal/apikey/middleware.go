@@ -24,8 +24,8 @@ func (s *Service) RequireAPIKey(next http.Handler) http.Handler {
 		now := s.now()
 		var a actor.Actor
 		var lastUsed *time.Time
-		// TODO(#30): add lookup for the importer's other hash kind once its format is known.
-		// Imported SHA-256 digests go through this same exact-match lookup.
+		// Native keys and keys imported from the previous system are both stored as the
+		// SHA-256 of the whole bearer value, so one exact-match lookup serves both.
 		err := s.db.QueryRowContext(ctx, `SELECT id, org_id, last_used_at FROM api_keys
 			WHERE hash_kind = 'sha256' AND hash = ? AND revoked_at IS NULL
 			  AND (expires_at IS NULL OR expires_at > ?)`, digest(key), now).
@@ -55,6 +55,9 @@ func (s *Service) RequireAPIKey(next http.Handler) http.Handler {
 	})
 }
 
+// bearerKey returns the credential of a single "Bearer" Authorization header when it has the
+// shape of a key: a native vsk_live_/vsk_test_ key (base62), or a key imported from the
+// previous system (vsk_ followed by 48 hexadecimal digits). Anything else is "".
 func bearerKey(values []string) string {
 	if len(values) != 1 {
 		return ""
@@ -64,6 +67,9 @@ func bearerKey(values []string) string {
 		return ""
 	}
 	token = strings.TrimLeft(token, " ")
+	if legacyKey(token) {
+		return token
+	}
 	payload, ok := strings.CutPrefix(token, livePrefix)
 	if !ok {
 		payload, ok = strings.CutPrefix(token, testPrefix)
@@ -78,6 +84,24 @@ func bearerKey(values []string) string {
 		}
 	}
 	return token
+}
+
+// legacyPrefix starts keys issued by the previous system: vsk_ and 24 random bytes in hex.
+// Their importer stores the SHA-256 of the whole value with hash_kind 'sha256'.
+const legacyPrefix = "vsk_"
+
+func legacyKey(token string) bool {
+	payload, ok := strings.CutPrefix(token, legacyPrefix)
+	if !ok || len(payload) != 48 {
+		return false
+	}
+	for i := range len(payload) {
+		c := payload[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
 }
 
 func unauthorized(w http.ResponseWriter) {

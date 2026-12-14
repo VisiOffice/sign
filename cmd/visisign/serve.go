@@ -73,7 +73,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, environ []strin
 	}
 	queue := jobs.New(db, jobs.Options{Workers: cfg.Jobs.Workers, Logger: logger})
 	envelopes := envelope.New(db, files)
-	signer, err := signing.New(db, files, cfg.BaseURL, transport)
+	signer, err := signing.New(db, files, cfg.BaseURL, transport, signing.Options{})
 	if err != nil {
 		return err
 	}
@@ -92,9 +92,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer, environ []strin
 	if err := finisher.Register(queue); err != nil {
 		return err
 	}
-	// Signing-link emails sit in the outbox with a delivery reference only; the link token is
-	// minted as the message is handed to the transport, so no usable link is ever stored.
-	outbox := mail.NewOutbox(db, signer.DeliveryTransport(transport), mail.OutboxOptions{Blobs: files, DefaultFrom: from, Logger: logger})
+	// Signing-link and signer download emails sit in the outbox with a delivery reference only;
+	// the token is minted as the message is handed to the transport, so no usable link is ever
+	// stored.
+	outbox := mail.NewOutbox(db, finisher.DeliveryTransport(signer.DeliveryTransport(transport)), mail.OutboxOptions{Blobs: files, DefaultFrom: from, Logger: logger})
 	if err := server.RegisterMail(queue, db, outbox); err != nil {
 		return err
 	}

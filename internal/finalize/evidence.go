@@ -54,8 +54,8 @@ func certificateData(ctx context.Context, tx *store.Tx, id, signedSHA string, pr
 	err := tx.QueryRowContext(ctx, `SELECT e.org_id,e.title,e.sent_at,v.sha256,
 		COALESCE(u.display_name,''),COALESCE(u.email,'') FROM envelopes e
 		JOIN document_versions v ON v.id=e.document_version_id
-		LEFT JOIN api_keys k ON k.id=e.created_by AND k.org_id=e.org_id
-		LEFT JOIN users u ON u.id=COALESCE(k.created_by,e.created_by) WHERE e.id=?`, id).
+		JOIN envelope_senders es ON es.envelope_id=e.id
+		LEFT JOIN users u ON u.id=es.user_id WHERE e.id=?`, id).
 		Scan(&org, &d.DocumentTitle, &d.SentAt, &d.OriginalSHA256, &d.Sender.Name, &d.Sender.Email)
 	if err != nil {
 		return d, "", err

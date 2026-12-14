@@ -62,14 +62,18 @@ type updateRequest struct {
 	Fields       *[]fieldInput `json:"fields"`
 }
 
-type roleMapping struct {
+// RoleMapping names the recipient who takes a template role in a new envelope. An omitted
+// name or email falls back to the role's default.
+type RoleMapping struct {
 	Role  string `json:"role"`
 	Name  string `json:"name"`
 	Email string `json:"email"`
 }
 
-type createEnvelopeRequest struct {
-	Roles         []roleMapping `json:"roles"`
+// EnvelopeRequest makes an envelope from a template: every role without both defaults must be
+// mapped. With Send, the envelope is sent at once with AccessCode and ExpiresInDays.
+type EnvelopeRequest struct {
+	Roles         []RoleMapping `json:"roles"`
 	Title         string        `json:"title"`
 	Message       *string       `json:"message"`
 	Send          bool          `json:"send"`
@@ -715,9 +719,10 @@ func (s *Service) archiveTemplate(ctx context.Context, a actor.Actor, id string)
 	return result, err
 }
 
-// createEnvelopeFromTemplate instantiates a template, and sends the envelope when req.Send is
-// set, in one internal/envelope transaction: on any error no envelope, audit event or job is left.
-func (s *Service) createEnvelopeFromTemplate(ctx context.Context, a actor.Actor, id string, req createEnvelopeRequest) (envelope.Envelope, error) {
+// CreateEnvelope instantiates template id (internal, without "tmpl_") of a's organisation, and
+// sends the envelope when req.Send is set, in one internal/envelope transaction: on any error
+// no envelope, audit event or job is left. An archived template cannot be used.
+func (s *Service) CreateEnvelope(ctx context.Context, a actor.Actor, id string, req EnvelopeRequest) (envelope.Envelope, error) {
 	var t Template
 	err := s.db.InTx(ctx, func(tx *store.Tx) error {
 		var err error
@@ -762,13 +767,13 @@ func (s *Service) createEnvelopeFromTemplate(ctx context.Context, a actor.Actor,
 	return s.envelopes.Create(ctx, a, t.DocumentID, t.DocumentVersionID, p, send)
 }
 
-func buildEnvelopeInputs(t Template, mappings []roleMapping) ([]envelope.SignerInput, []envelope.Placement, error) {
+func buildEnvelopeInputs(t Template, mappings []RoleMapping) ([]envelope.SignerInput, []envelope.Placement, error) {
 	rolesByName := make(map[string]Role, len(t.Roles))
 	for _, r := range t.Roles {
 		rolesByName[strings.ToLower(r.Name)] = r
 	}
 
-	provided := make(map[string]roleMapping, len(mappings))
+	provided := make(map[string]RoleMapping, len(mappings))
 	for _, m := range mappings {
 		rn := strings.TrimSpace(m.Role)
 		if rn == "" {

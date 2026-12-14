@@ -255,7 +255,7 @@ func TestUploads(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, db *store.DB) {
 		f := setup(t, db)
 		src := "# Agreement\n\n{{signature:Buyer:Sign here}}"
-		doc := decode[struct{ Document document }](t, f.json("POST", "/api/documents", map[string]string{"title": "Agreement", "markdown": src}, 201)).Document
+		doc := decode[struct{ Document Document }](t, f.json("POST", "/api/documents", map[string]string{"title": "Agreement", "markdown": src}, 201)).Document
 		if doc.PageCount != 1 || len(doc.Suggestions) != 1 || doc.Sizes[0].Width < 590 || doc.Kind != "markdown" {
 			t.Fatal(doc)
 		}
@@ -267,7 +267,7 @@ func TestUploads(t *testing.T) {
 		if len(e.Fields) != 1 || e.Fields[0].Role != "Buyer" || e.Fields[0].Type != "signature" || e.Fields[0].SignerID != "" {
 			t.Fatal(e.Fields)
 		}
-		doc = decode[struct{ Document document }](t, f.uploadPDF("/api/documents", testPDF(t, false), 201)).Document
+		doc = decode[struct{ Document Document }](t, f.uploadPDF("/api/documents", testPDF(t, false), 201)).Document
 		if doc.PageCount != 2 || doc.Sizes[0] != (pageSize{612, 792}) || doc.Sizes[1] != (pageSize{792, 612}) {
 			t.Fatal(doc.Sizes)
 		}
