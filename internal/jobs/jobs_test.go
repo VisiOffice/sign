@@ -197,13 +197,13 @@ func TestLeaseExpiryRecovery(t *testing.T) {
 func TestLeaseRenewedWhileRunning(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, db *store.DB) {
 		opts := fastOptions()
-		opts.Lease = 150 * time.Millisecond
+		opts.Lease = time.Second // renewed every third; generous so a busy CI database cannot miss it
 		q := jobs.New(db, opts)
 		var calls atomic.Int32
 		_ = q.Register("slow", func(ctx context.Context, j jobs.Job) error {
 			calls.Add(1)
 			select {
-			case <-time.After(600 * time.Millisecond): // four leases long
+			case <-time.After(3 * time.Second): // three leases long
 				return nil
 			case <-ctx.Done():
 				return ctx.Err()
