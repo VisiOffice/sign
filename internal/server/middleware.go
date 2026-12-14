@@ -145,7 +145,7 @@ func recoverPanics(logger *slog.Logger, next http.Handler) http.Handler {
 // noReferrerPath reports whether a path may carry a token in its URL or leads to a page that
 // handles one: such responses send no Referer onwards.
 func noReferrerPath(p string) bool {
-	for _, prefix := range []string{"/sign", "/api/sign", "/auth", "/api/auth", "/setup"} {
+	for _, prefix := range []string{"/sign", "/embed/sign", "/api/sign", "/auth", "/api/auth", "/setup"} {
 		if p == prefix || strings.HasPrefix(p, prefix+"/") {
 			return true
 		}

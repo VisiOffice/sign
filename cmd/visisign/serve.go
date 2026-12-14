@@ -21,6 +21,7 @@ import (
 	"github.com/VisiOffice/sign/internal/jobs"
 	"github.com/VisiOffice/sign/internal/mail"
 	"github.com/VisiOffice/sign/internal/orgs"
+	"github.com/VisiOffice/sign/internal/publicapi"
 	"github.com/VisiOffice/sign/internal/server"
 	"github.com/VisiOffice/sign/internal/signing"
 	"github.com/VisiOffice/sign/internal/store"
@@ -102,6 +103,15 @@ func serve(ctx context.Context, args []string, stderr io.Writer, environ []strin
 	if err := server.SchedulePurge(ctx, db, store.Now()); err != nil {
 		return err
 	}
+	tmpl := templates.New(db, envelopes)
+	// The public API (/v1) and its outgoing webhooks.
+	api, err := publicapi.New(db, envelopes, tmpl, signer, finisher, publicapi.Options{BaseURL: cfg.BaseURL, Logger: logger})
+	if err != nil {
+		return err
+	}
+	if err := api.Webhooks().Register(queue); err != nil {
+		return err
+	}
 
 	// Emailed sign-in links only make sense when mail really goes out: with the log transport
 	// they are turned off, and invites show their link to the admin instead.
@@ -126,9 +136,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer, environ []strin
 		APIKeys:   apikey.New(db),
 		Signing:   signer,
 		Finalize:  finisher,
-		Templates: templates.New(db, envelopes),
+		Templates: tmpl,
 		Orgs:      orgs.New(db),
 		Drive:     copier,
+		PublicAPI: api,
 	})
 	if err != nil {
 		return err
@@ -150,6 +161,12 @@ func serve(ctx context.Context, args []string, stderr io.Writer, environ []strin
 		return err
 	}
 	if err := signer.Start(ctx); err != nil { // reminders and expiry tick
+		stopCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		stopQueue(stopCtx)
+		return err
+	}
+	if err := api.Webhooks().Start(ctx); err != nil { // the webhook dispatcher
 		stopCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		stopQueue(stopCtx)

@@ -23,6 +23,10 @@ const (
 	EventCancelled EventType = "signature_request.cancelled"
 )
 
+// EventTest is the type of a test delivery an endpoint's owner asks for. It is never a
+// subscription: Valid reports false for it.
+const EventTest EventType = "test"
+
 // EventTypes lists every event type, for validating endpoint subscriptions.
 var EventTypes = []EventType{
 	EventSent, EventViewed, EventSigned, EventDeclined, EventCompleted, EventExpired, EventCancelled,
@@ -66,6 +70,8 @@ type payloadEvent struct {
 	ID        string    `json:"id"`
 	Type      EventType `json:"type"`
 	CreatedAt time.Time `json:"created_at"`
+	// Timestamp repeats CreatedAt under the name the previous VisiSign documented.
+	Timestamp time.Time `json:"timestamp"`
 }
 
 type payload struct {
@@ -74,19 +80,20 @@ type payload struct {
 }
 
 // Payload returns the JSON body sent for ev:
-// {"event":{"id","type","created_at"},"signature_request":{...}}.
+// {"event":{"id","type","created_at","timestamp"},"signature_request":{...}}.
 func Payload(ev Event) ([]byte, error) {
 	if ev.ID == "" {
 		return nil, errors.New("building webhook payload: event id is empty")
 	}
-	if !ev.Type.Valid() {
+	if !ev.Type.Valid() && ev.Type != EventTest {
 		return nil, fmt.Errorf("building webhook payload: unknown event type %q", ev.Type)
 	}
 	if !json.Valid(ev.SignatureRequest) {
 		return nil, errors.New("building webhook payload: signature_request is not valid JSON")
 	}
+	at := ev.CreatedAt.UTC().Truncate(time.Second)
 	b, err := json.Marshal(payload{
-		Event:            payloadEvent{ID: ev.ID, Type: ev.Type, CreatedAt: ev.CreatedAt.UTC().Truncate(time.Second)},
+		Event:            payloadEvent{ID: ev.ID, Type: ev.Type, CreatedAt: at, Timestamp: at},
 		SignatureRequest: ev.SignatureRequest,
 	})
 	if err != nil {

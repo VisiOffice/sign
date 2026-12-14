@@ -71,13 +71,18 @@ func createDraft(ctx context.Context, tx *store.Tx, a actor.Actor, documentID, v
 }
 
 func insertField(ctx context.Context, tx *store.Tx, id string, f Placement) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO fields (id,envelope_id,signer_id,role,type,page,x,y,width,height,required,label,validation_pattern,default_value) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, f.ID, id, nullable(f.SignerID), f.Role, f.Type, f.Page, f.X, f.Y, f.Width, f.Height, f.Required, f.Label, f.Pattern, f.DefaultValue)
+	_, err := tx.ExecContext(ctx, `INSERT INTO fields (id,envelope_id,signer_id,role,type,page,x,y,width,height,required,label,validation_pattern,default_value,mapping_key) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, f.ID, id, nullable(f.SignerID), f.Role, f.Type, f.Page, f.X, f.Y, f.Width, f.Height, f.Required, f.Label, f.Pattern, f.DefaultValue, nullable(f.MappingKey))
 	return err
 }
+
+var mappingKey = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
 
 // Validate checks a placement on a document of pageCount pages: its type, page and rectangle,
 // its validation pattern, and that any default value is one a signer could submit.
 func (p Placement) Validate(pageCount int) error {
+	if p.MappingKey != "" && !mappingKey.MatchString(p.MappingKey) {
+		return ValidationError("invalid mapping_key")
+	}
 	if !fieldTypes[p.Type] || p.Page < 1 || p.Page > pageCount || !(p.X >= 0 && p.Y >= 0 && p.Width > 0 && p.Height > 0 && p.X+p.Width <= 1 && p.Y+p.Height <= 1) {
 		return ValidationError("invalid field type, page or rectangle")
 	}

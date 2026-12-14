@@ -98,6 +98,9 @@ type Placement struct {
 	Required bool    `json:"required"`
 	Label    string  `json:"label"`
 	Pattern  string  `json:"validation_pattern"`
+	// MappingKey names the field's value in the public API's form_data: lowercase letters,
+	// digits and underscores, at most 64; empty for none.
+	MappingKey string `json:"mapping_key,omitempty"`
 	// DefaultValue is pre-filled for the signer. It is never a signed value: only what the
 	// signer submits is stored and stamped.
 	DefaultValue string `json:"default_value"`
@@ -181,7 +184,7 @@ func signersByEnvelope(ctx context.Context, q store.Querier, ids []string) (map[
 }
 
 func readFields(ctx context.Context, q store.Querier, id, signer string) ([]Field, error) {
-	query := `SELECT id,coalesce(signer_id,''),role,type,page,x,y,width,height,required,label,validation_pattern,default_value,value,signature_data_url,filled_at FROM fields WHERE envelope_id=?`
+	query := `SELECT id,coalesce(signer_id,''),role,type,page,x,y,width,height,required,label,validation_pattern,coalesce(mapping_key,''),default_value,value,signature_data_url,filled_at FROM fields WHERE envelope_id=?`
 	args := []any{id}
 	if signer != "" {
 		query += " AND signer_id=?"
@@ -195,7 +198,7 @@ func readFields(ctx context.Context, q store.Querier, id, signer string) ([]Fiel
 	out := []Field{}
 	for rows.Next() {
 		var f Field
-		if err := rows.Scan(&f.ID, &f.SignerID, &f.Role, &f.Type, &f.Page, &f.X, &f.Y, &f.Width, &f.Height, &f.Required, &f.Label, &f.Pattern, &f.DefaultValue, &f.Value, &f.SignatureDataURL, &f.FilledAt); err != nil {
+		if err := rows.Scan(&f.ID, &f.SignerID, &f.Role, &f.Type, &f.Page, &f.X, &f.Y, &f.Width, &f.Height, &f.Required, &f.Label, &f.Pattern, &f.MappingKey, &f.DefaultValue, &f.Value, &f.SignatureDataURL, &f.FilledAt); err != nil {
 			return nil, err
 		}
 		out = append(out, f)

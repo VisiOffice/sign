@@ -251,3 +251,33 @@ func (s *Service) Upload(ctx context.Context, a actor.Actor, src Source) (Docume
 	})
 	return d, err
 }
+
+// Document returns version versionID of a's organisation's document documentID, or its latest
+// version when versionID is empty, with its page sizes and suggested fields. A document of
+// another organisation is sql.ErrNoRows.
+func (s *Service) Document(ctx context.Context, a actor.Actor, documentID, versionID string) (Document, error) {
+	d := Document{Suggestions: []Placement{}}
+	if a.OrgID == "" {
+		return d, store.ErrNotFound
+	}
+	query := `SELECT d.id,v.id,d.title,d.source_kind,v.sha256,v.page_count,v.page_sizes,v.suggested_fields
+		FROM documents d JOIN document_versions v ON v.document_id=d.id WHERE d.id=? AND d.org_id=?`
+	args := []any{documentID, a.OrgID}
+	if versionID != "" {
+		query += " AND v.id=?"
+		args = append(args, versionID)
+	}
+	var sizes, suggested []byte
+	err := s.db.QueryRowContext(ctx, query+" ORDER BY v.created_at DESC,v.id DESC LIMIT 1", args...).
+		Scan(&d.ID, &d.VersionID, &d.Title, &d.Kind, &d.SHA, &d.PageCount, &sizes, &suggested)
+	if err != nil {
+		return d, err
+	}
+	if err = json.Unmarshal(sizes, &d.Sizes); err != nil {
+		return d, fmt.Errorf("reading page sizes: %w", err)
+	}
+	if err = json.Unmarshal(suggested, &d.Suggestions); err != nil {
+		return d, fmt.Errorf("reading suggested fields: %w", err)
+	}
+	return d, nil
+}

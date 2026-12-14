@@ -17,7 +17,7 @@ const (
 	HeaderSignature = "X-VisiSign-Signature"
 	HeaderEvent     = "X-VisiSign-Event"
 	HeaderDelivery  = "X-VisiSign-Delivery"
-	UserAgent       = "VisiSign-Webhook/1"
+	UserAgent       = "VisiSign-Webhooks/1.0"
 )
 
 // SecretPrefix starts every endpoint secret.

@@ -208,7 +208,7 @@ func TestDeliverSuccess(t *testing.T) {
 	got.Lock()
 	defer got.Unlock()
 	for k, v := range map[string]string{
-		"User-Agent": "VisiSign-Webhook/1", HeaderEvent: "signature_request.signed",
+		"User-Agent": "VisiSign-Webhooks/1.0", HeaderEvent: "signature_request.signed",
 		HeaderDelivery: "dlv_1", "Content-Type": "application/json",
 	} {
 		if got.h.Get(k) != v {

@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/VisiOffice/sign/internal/actor"
 	"github.com/VisiOffice/sign/internal/apikey"
 	"github.com/VisiOffice/sign/internal/auth"
 	"github.com/VisiOffice/sign/internal/blob"
@@ -20,6 +19,7 @@ import (
 	"github.com/VisiOffice/sign/internal/jobs"
 	"github.com/VisiOffice/sign/internal/mcpserver"
 	"github.com/VisiOffice/sign/internal/orgs"
+	"github.com/VisiOffice/sign/internal/publicapi"
 	"github.com/VisiOffice/sign/internal/signing"
 	"github.com/VisiOffice/sign/internal/store"
 	"github.com/VisiOffice/sign/internal/templates"
@@ -47,6 +47,7 @@ type Deps struct {
 	Templates *templates.Service
 	Orgs      *orgs.Service
 	Drive     *drive.Service
+	PublicAPI *publicapi.Service
 
 	// Web serves the single-page app; nil uses the embedded build (internal/web).
 	Web http.Handler
@@ -57,7 +58,7 @@ func New(d Deps) (http.Handler, error) {
 	switch {
 	case d.Config == nil || d.DB == nil:
 		return nil, errors.New("server: Config and DB are required")
-	case d.Auth == nil || d.Envelopes == nil || d.APIKeys == nil || d.Signing == nil || d.Finalize == nil || d.Templates == nil || d.Orgs == nil || d.Drive == nil:
+	case d.Auth == nil || d.Envelopes == nil || d.APIKeys == nil || d.Signing == nil || d.Finalize == nil || d.Templates == nil || d.Orgs == nil || d.Drive == nil || d.PublicAPI == nil:
 		return nil, errors.New("server: Auth, Envelopes and APIKeys are required")
 	}
 	if d.Logger == nil {
@@ -105,6 +106,7 @@ func newRoutes(d Deps, tools *mcpserver.Server) *routes {
 	d.Auth.Routes(r.root)
 	d.Signing.PublicRoutes(r.root)  // /sign/{token} and /api/sign/*: signer session, not a user session
 	d.Finalize.PublicRoutes(r.root) // /download/{token}/…: a signer's finished files, no session
+	d.PublicAPI.EmbedRoutes(r.root) // /embed/sign/{token}: the framable signing page, no session
 
 	// These prefixes are never behind a session: what auth and signing do not serve is a
 	// JSON 404, not a 401.
@@ -121,9 +123,10 @@ func newRoutes(d Deps, tools *mcpserver.Server) *routes {
 	r.app.HandleFunc("/", apiNotFound)
 	r.root.Handle("/api/", d.Auth.RequireSession(r.app))
 
-	r.v1.HandleFunc("GET /v1/ping", handlePing)
-	r.v1.HandleFunc("/", apiNotFound)
-	r.root.Handle("/v1/", d.APIKeys.RequireAPIKey(r.v1))
+	// The public API: apikey.RequireAPIKey is its only authentication; publicapi only answers
+	// its refusals in the v1 error shape.
+	d.PublicAPI.Routes(r.v1)
+	r.root.Handle("/v1/", publicapi.Authenticate(d.APIKeys.RequireAPIKey, r.v1))
 	r.root.Handle("/mcp", d.APIKeys.RequireAPIKey(tools.Handler())) // acts as the API key, never as a person
 
 	r.root.Handle("/", d.Web)
@@ -148,16 +151,6 @@ func (r *routes) pattern(req *http.Request) string {
 
 func handleUp(w http.ResponseWriter, _ *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok", "version": Version})
-}
-
-// handlePing lets API key holders test a key: it answers with the key's organisation.
-func handlePing(w http.ResponseWriter, r *http.Request) {
-	a, ok := actor.From(r.Context())
-	if !ok || a.Via != actor.ViaAPIKey {
-		httpx.Error(w, http.StatusUnauthorized, "unauthorized", "A valid API key is required.")
-		return
-	}
-	httpx.JSON(w, http.StatusOK, map[string]string{"org_id": a.OrgID})
 }
 
 func apiNotFound(w http.ResponseWriter, _ *http.Request) {

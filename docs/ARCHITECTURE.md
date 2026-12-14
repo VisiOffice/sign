@@ -81,3 +81,7 @@ send limits, SMS, AI field detection, virus scanning, signup captcha, and Drive 
 
 `/v1` (API keys, `Bearer vsk_…`), signature requests and templates, outgoing webhooks signed with
 HMAC-SHA256 (`X-VisiSign-Signature: t=<unix>,v1=<hex>`). Breaking changes go to a new version.
+`internal/publicapi` only translates: every rule is in the envelope, templates, signing and
+finalize services it calls. Webhooks are `internal/webhook`, fed from the audit trail and
+finalize's completion outbox. Endpoints, signing-URL delivery and the differences from the
+previous VisiSign's API are in [public-api.md](public-api.md).

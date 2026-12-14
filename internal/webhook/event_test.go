@@ -18,7 +18,7 @@ func TestPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"event":{"id":"evt_1","type":"signature_request.completed","created_at":"2026-12-13T09:00:00Z"},"signature_request":{"id":"sr_1","status":"completed"}}`
+	want := `{"event":{"id":"evt_1","type":"signature_request.completed","created_at":"2026-12-13T09:00:00Z","timestamp":"2026-12-13T09:00:00Z"},"signature_request":{"id":"sr_1","status":"completed"}}`
 	if string(b) != want {
 		t.Fatalf("got  %s\nwant %s", b, want)
 	}
@@ -44,6 +44,13 @@ func TestEventTypes(t *testing.T) {
 		if !e.Valid() || !strings.HasPrefix(string(e), "signature_request.") {
 			t.Errorf("%q", e)
 		}
+	}
+	// "test" is sent by POST /v1/webhooks/{id}/test only: no endpoint can subscribe to it.
+	if EventTest.Valid() {
+		t.Error("the test event is subscribable")
+	}
+	if b, err := Payload(Event{ID: "evt_1", Type: EventTest, CreatedAt: time.Unix(0, 0), SignatureRequest: []byte(`{}`)}); err != nil || !strings.Contains(string(b), `"type":"test"`) {
+		t.Fatalf("test payload %s %v", b, err)
 	}
 	a, _ := NewEventID()
 	d, _ := NewDeliveryID()

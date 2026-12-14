@@ -30,6 +30,7 @@ import (
 	"github.com/VisiOffice/sign/internal/jobs"
 	"github.com/VisiOffice/sign/internal/mail"
 	"github.com/VisiOffice/sign/internal/orgs"
+	"github.com/VisiOffice/sign/internal/publicapi"
 	"github.com/VisiOffice/sign/internal/signing"
 	"github.com/VisiOffice/sign/internal/store"
 	"github.com/VisiOffice/sign/internal/store/storetest"
@@ -152,11 +153,21 @@ func newAppOn(t *testing.T, db *store.DB) *app {
 	}
 	t.Cleanup(a.Close)
 
-	spa := web.NewHandler(fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>VisiSign</title>")}})
+	index := fstest.MapFS{"index.html": {Data: []byte("<!doctype html><html><head><title>VisiSign</title></head></html>")}}
+	spa := web.NewHandler(index)
+	tmpl := templates.New(db, envelopes)
+	api, err := publicapi.New(db, envelopes, tmpl, signer, finisher, publicapi.Options{BaseURL: base, Shell: index, Logger: logger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := api.Webhooks().Register(queue); err != nil {
+		t.Fatal(err)
+	}
 	h, err := New(Deps{
 		Config: &cfg, DB: db, Queue: queue, Blobs: files, Logger: logger,
 		Auth: a, Envelopes: envelopes, APIKeys: apikey.New(db), Web: spa,
-		Signing: signer, Finalize: finisher, Templates: templates.New(db, envelopes), Orgs: orgs.New(db), Drive: mustDrive(t, db, files, cfg),
+		Signing: signer, Finalize: finisher, Templates: tmpl, Orgs: orgs.New(db), Drive: mustDrive(t, db, files, cfg),
+		PublicAPI: api,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -327,6 +338,17 @@ func checkError(t *testing.T, what string, data []byte, code string) {
 	}
 	if err := json.Unmarshal(data, &e); err != nil || e.Error.Code != code || e.Error.Message == "" {
 		t.Fatalf("%s: body %s, want JSON error %q", what, data, code)
+	}
+}
+
+// checkV1Error checks the public API's error shape: {"error":{"type","message"}}.
+func checkV1Error(t *testing.T, what string, data []byte, kind string) {
+	t.Helper()
+	var e struct {
+		Error struct{ Type, Message string }
+	}
+	if err := json.Unmarshal(data, &e); err != nil || e.Error.Type != kind || e.Error.Message == "" {
+		t.Fatalf("%s: body %s, want v1 error %q", what, data, kind)
 	}
 }
 
@@ -510,7 +532,7 @@ func (a *app) signIn() string {
 
 func TestPublicAPIKeys(t *testing.T) {
 	a := newApp(t)
-	org := a.signIn()
+	a.signIn()
 
 	var created struct {
 		Key    string
@@ -521,27 +543,36 @@ func TestPublicAPIKeys(t *testing.T) {
 		t.Fatalf("key %q", created.Key)
 	}
 
-	// No key: 401 JSON, even with a session cookie.
-	res, data := a.do("GET", "/v1/ping", "", nil)
-	if res.StatusCode != 401 {
-		t.Fatalf("GET /v1/ping without key = %d", res.StatusCode)
+	// No key: 401 in the v1 error shape, even with a session cookie.
+	res, data := a.do("GET", "/v1/signature_requests", "", nil)
+	if res.StatusCode != 401 || res.Header.Get("WWW-Authenticate") != "Bearer" {
+		t.Fatalf("GET /v1/signature_requests without key = %d", res.StatusCode)
 	}
-	checkError(t, "no key", data, "unauthorized")
-	checkSecurityHeaders(t, "/v1/ping", res.Header, "strict-origin-when-cross-origin")
+	checkV1Error(t, "no key", data, "unauthorized")
+	checkSecurityHeaders(t, "/v1/signature_requests", res.Header, "strict-origin-when-cross-origin")
 
-	var ping struct {
-		OrgID string `json:"org_id"`
+	var list struct {
+		Requests   []any `json:"signature_requests"`
+		Pagination struct {
+			TotalCount int `json:"total_count"`
+		}
 	}
-	a.json("GET", "/v1/ping", nil, 200, &ping, "Authorization", "Bearer "+created.Key)
-	if ping.OrgID != org {
-		t.Fatalf("ping org %q, want %q", ping.OrgID, org)
+	a.json("GET", "/v1/signature_requests", nil, 200, &list, "Authorization", "Bearer "+created.Key)
+	if list.Requests == nil || list.Pagination.TotalCount != 0 {
+		t.Fatalf("v1 list for a new org: %+v", list)
 	}
 	res, data = a.do("GET", "/v1/nope", "", nil, "Authorization", "Bearer "+created.Key)
 	if res.StatusCode != 404 {
 		t.Fatalf("GET /v1/nope = %d", res.StatusCode)
 	}
-	checkError(t, "/v1/nope", data, "not_found")
+	checkV1Error(t, "/v1/nope", data, "not_found")
 
+	// The embedded signing page is framable, through the whole middleware stack.
+	res, data = a.do("GET", "/embed/sign/not-a-token", "", nil)
+	if res.StatusCode != 200 || res.Header.Get("X-Frame-Options") != "" || res.Header.Get("Referrer-Policy") != "no-referrer" ||
+		!strings.Contains(res.Header.Get("Content-Security-Policy"), "frame-ancestors 'self' https:") || !strings.Contains(string(data), "/embed/signing-invalid.js") {
+		t.Fatalf("embed page = %d %v %s", res.StatusCode, res.Header, data)
+	}
 	// A key is not a session: the app API refuses it.
 	req, err := http.NewRequest("GET", a.base+"/api/envelopes", nil)
 	if err != nil {
@@ -569,10 +600,11 @@ func TestPublicAPIKeys(t *testing.T) {
 	}
 
 	a.json("DELETE", "/api/api-keys/"+created.APIKey.ID, nil, 204, nil)
-	res, _ = a.do("GET", "/v1/ping", "", nil, "Authorization", "Bearer "+created.Key)
+	res, data = a.do("GET", "/v1/signature_requests", "", nil, "Authorization", "Bearer "+created.Key)
 	if res.StatusCode != 401 {
 		t.Fatalf("revoked key = %d", res.StatusCode)
 	}
+	checkV1Error(t, "revoked key", data, "unauthorized")
 	res, _ = a.do("POST", "/mcp", "application/json", mcpInit, "Accept", "application/json, text/event-stream", "Authorization", "Bearer "+created.Key)
 	if res.StatusCode != 401 {
 		t.Fatalf("revoked key on /mcp = %d", res.StatusCode)
@@ -584,6 +616,7 @@ func TestAccessLogHidesTokens(t *testing.T) {
 	const secret = "s3cr3tTokenValue0123456789abcdefghijklmnopq"
 	for _, path := range []string{
 		"/sign/" + secret + "?token=" + secret,
+		"/embed/sign/" + secret + "?token=" + secret,
 		"/auth/link?token=" + secret,
 		"/auth/invite?token=" + secret,
 		"/setup?token=" + secret,

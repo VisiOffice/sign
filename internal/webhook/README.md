@@ -20,12 +20,12 @@ request. This page is for receivers: what arrives and how to check that it came 
 ```
 POST /your/path HTTP/1.1
 Content-Type: application/json
-User-Agent: VisiSign-Webhook/1
+User-Agent: VisiSign-Webhooks/1.0
 X-VisiSign-Event: signature_request.completed
 X-VisiSign-Delivery: dlv_6f1c...
 X-VisiSign-Signature: t=1800000000,v1=5257a869e7...
 
-{"event":{"id":"evt_9a2b...","type":"signature_request.completed","created_at":"2026-12-13T09:00:00Z"},
+{"event":{"id":"evt_9a2b...","type":"signature_request.completed","created_at":"2026-12-13T09:00:00Z","timestamp":"2026-12-13T09:00:00Z"},
  "signature_request":{ ...same object as GET /v1/signature_requests/{id}... }}
 ```
 
@@ -35,8 +35,8 @@ X-VisiSign-Signature: t=1800000000,v1=5257a869e7...
   failure. Redirects are never followed. Only the first 64 KB of your response body is kept.
 - A failed delivery is tried 8 times in all. The waits between tries are about 30 s, 2 min, 10 min,
   1 h, 3 h, 6 h and 12 h, each moved up to 20 % either way, so about 22 hours in total.
-- An endpoint that keeps failing (by default 24 failed tries in a row over at least 24 hours) is
-  disabled and must be re-enabled by its owner.
+- An endpoint that fails 10 attempts in a row is disabled and must be re-enabled by its owner
+  (`PATCH /v1/webhooks/{id}` with `{"enabled": true}`).
 - Endpoints must be `https://` and must resolve to public addresses only.
 
 ## Checking the signature
@@ -146,13 +146,18 @@ app.post("/visisign", express.raw({ type: "application/json" }), (req, res) => {
 
 ## For VisiSign developers
 
-The package is pure: no database, no queue. The caller stores endpoints and deliveries and:
-
-- creates a secret with `NewSecret`, checks a URL with `Client.CheckURL` when an endpoint is saved;
-- per event, builds an `Event` (`NewEventID`, the API JSON of the signature request) and per endpoint
-  a delivery id (`NewDeliveryID`), kept across retries;
-- calls `Client.Deliver` once per attempt, then `RetryDelay(attempt, rand.Float64())` to schedule the
-  next one, and `DefaultDisablePolicy.ShouldDisable` to decide whether to switch the endpoint off.
+`Service` (`webhook.New(db, client, render)`) stores endpoints, deliveries and attempts in its own
+tables (migration 0014). Register its jobs with `Register(queue)` and call `Start(ctx)` once the
+queue runs (cmd/visisign/serve.go does both). The dispatcher (`webhook.dispatch`, every 3 s) reads
+each envelope's audit trail past its cursor (a trigger on `audit_events` records the newest
+sequence number in the appending transaction, so events from any process are found), and
+finalize's `webhook_events` outbox for `completed`, which waits until the envelope's other events
+are dispatched and both finished files exist. It renders each affected envelope once through
+`render` (internal/publicapi: the same object as `GET /v1/signature_requests/{id}`, as it is at
+dispatch time) and queues one delivery per event and subscribed endpoint. Each delivery attempt
+(`webhook.deliver`) is recorded before it is sent; a reclaimed attempt with an unknown outcome
+counts as failed, and the delivery id stays the same across attempts. `Policy` disables an
+endpoint after 10 failed attempts in a row.
 
 Address safety: every attempt parses the URL (https only unless `Options.AllowHTTP`, no
 credentials), resolves the host and refuses it if any answer is not public. The dialer resolves
