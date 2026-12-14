@@ -1,0 +1,8 @@
+{{define "body"}}{{.Greeting}}
+
+{{if .InviterName}}{{.InviterName}} has invited you{{else}}You have been invited{{end}} to join {{.Brand.HeaderTitle}}{{if .Role}} with the role {{.Role}}{{end}}.
+
+Accept your invitation:
+{{.AcceptURL}}
+{{if .ExpiresAt}}
+This invitation expires on {{.ExpiresAt}}.{{end}}{{end}}

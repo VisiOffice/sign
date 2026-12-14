@@ -1,0 +1,8 @@
+{{define "body"}}{{.Greeting}}
+
+{{if .SenderName}}{{.SenderName}} has voided{{else}}The sender has voided{{end}} the signature request for "{{.DocumentTitle}}"{{if .VoidedAt}} on {{.VoidedAt}}{{end}}.
+{{if .Reason}}
+Reason:
+{{.Reason}}
+{{end}}
+Your signing link is no longer active and no further action is needed.{{end}}

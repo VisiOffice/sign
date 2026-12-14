@@ -1,0 +1,8 @@
+{{define "body"}}{{.Greeting}}
+
+The signature request for "{{.DocumentTitle}}" expired{{if .ExpiredAt}} on {{.ExpiredAt}}{{end}} before all signatures were completed.
+
+Signing links for this document are no longer active.{{if .EnvelopeURL}}
+
+View document:
+{{.EnvelopeURL}}{{end}}{{end}}

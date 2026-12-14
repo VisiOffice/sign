@@ -1,0 +1,13 @@
+Acme Legal LLP
+
+Hi Charles Babbage,
+
+Grace Hopper has invited you to join Acme Legal LLP with the role admin.
+
+Accept your invitation:
+https://sign.visioffice.app/invite/example-invite-token
+
+This invitation expires on 22 July 2026 at 16:00 UTC.
+
+--
+Sent via VisiSign on behalf of Acme Legal LLP.

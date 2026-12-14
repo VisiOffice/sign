@@ -1,0 +1,5 @@
+{{define "body"}}<p style="margin:0 0 16px 0;font-size:15px;color:#18181b;">{{.Greeting}}</p>
+<p style="margin:0 0 16px 0;font-size:15px;color:#18181b;">The signature request for <strong>{{.DocumentTitle}}</strong> expired{{if .ExpiredAt}} on {{.ExpiredAt}}{{end}} before all signatures were completed.</p>
+<p style="margin:0 0 16px 0;font-size:14px;color:#52525b;">Signing links for this document are no longer active.</p>
+{{if .EnvelopeURL}}<p style="margin:24px 0;"><a href="{{.EnvelopeURL}}" style="display:inline-block;background-color:{{.Brand.AccentColorCSS}};color:#ffffff;text-decoration:none;font-size:15px;font-weight:600;padding:12px 24px;border-radius:6px;">View document</a></p>
+<p style="margin:16px 0 0 0;font-size:12px;color:#71717a;word-break:break-all;">Direct link:<br>{{.EnvelopeURL}}</p>{{end}}{{end}}

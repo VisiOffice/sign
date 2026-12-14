@@ -1,0 +1,6 @@
+{{define "body"}}<p style="margin:0 0 16px 0;font-size:15px;color:#18181b;">{{.Greeting}}</p>
+<p style="margin:0 0 16px 0;font-size:15px;color:#18181b;">{{if .SenderName}}<strong>{{.SenderName}}</strong>{{if .SenderEmail}} ({{.SenderEmail}}){{end}} has requested your signature on{{else}}You have been asked to review and sign{{end}} <strong>{{.DocumentTitle}}</strong>.</p>
+{{if .Message}}<div style="margin:0 0 20px 0;padding:12px 16px;background-color:#f4f4f5;border-left:3px solid {{.Brand.AccentColorCSS}};border-radius:4px;font-size:14px;color:#27272a;white-space:pre-line;">{{.Message}}</div>
+{{end}}<p style="margin:24px 0;"><a href="{{.SigningURL}}" style="display:inline-block;background-color:{{.Brand.AccentColorCSS}};color:#ffffff;text-decoration:none;font-size:15px;font-weight:600;padding:12px 24px;border-radius:6px;">Review and sign document</a></p>
+{{if .ExpiresAt}}<p style="margin:0 0 16px 0;font-size:13px;color:#52525b;">This signing link expires on {{.ExpiresAt}}.</p>
+{{end}}<p style="margin:16px 0 0 0;font-size:12px;color:#71717a;word-break:break-all;">If the button does not work, copy and paste this link into your browser:<br>{{.SigningURL}}</p>{{end}}

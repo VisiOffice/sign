@@ -1,0 +1,7 @@
+{{define "layout"}}{{.Brand.HeaderTitle}}
+
+{{template "body" .}}
+
+--
+{{.Brand.FooterText}}
+{{end}}

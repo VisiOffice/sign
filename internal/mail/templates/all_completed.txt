@@ -1,0 +1,11 @@
+{{define "body"}}{{.Greeting}}
+
+All parties have signed "{{.DocumentTitle}}"{{if .CompletedAt}} as of {{.CompletedAt}}{{end}}.
+
+{{if .HasAttachments}}The signed document and completion certificate are attached to this email.{{else if .AttachmentsOmitted}}The signed files exceed the email attachment size limit. Use the links below to download your copies.{{else}}Your completed documents are ready to download below.{{end}}{{if .DocumentURL}}
+
+Download signed PDF:
+{{.DocumentURL}}{{end}}{{if .CertificateURL}}
+
+Download completion certificate:
+{{.CertificateURL}}{{end}}{{end}}

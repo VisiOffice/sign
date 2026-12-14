@@ -1,0 +1,14 @@
+Acme Legal LLP
+
+Hi Grace Hopper,
+
+Ada Lovelace (ada@example.org) declined to sign "Master Services Agreement" on 15 July 2026 at 16:00 UTC.
+
+Reason given:
+The liability cap in section 9 does not match our agreed terms.
+
+View document:
+https://sign.visioffice.app/documents/env-1
+
+--
+Sent via VisiSign on behalf of Acme Legal LLP.

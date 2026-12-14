@@ -1,0 +1,11 @@
+{{define "body"}}{{.Greeting}}
+
+{{if .SenderName}}{{.SenderName}}{{if .SenderEmail}} ({{.SenderEmail}}){{end}} has requested your signature on{{else}}You have been asked to review and sign{{end}} "{{.DocumentTitle}}".
+{{if .Message}}
+Message from sender:
+{{.Message}}
+{{end}}
+Review and sign the document:
+{{.SigningURL}}
+{{if .ExpiresAt}}
+This signing link expires on {{.ExpiresAt}}.{{end}}{{end}}

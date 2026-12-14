@@ -1,0 +1,4 @@
+{{define "body"}}<p style="margin:0 0 16px 0;font-size:15px;color:#18181b;">{{.Greeting}}</p>
+<p style="margin:0 0 16px 0;font-size:15px;color:#18181b;">Your signature on <strong>{{.DocumentTitle}}</strong> has been recorded{{if .SignedAt}} on {{.SignedAt}}{{end}}.</p>
+{{if .WaitingForOthers}}<p style="margin:0;font-size:14px;color:#52525b;">We are still waiting for the remaining signer(s). You will receive the completed document and completion certificate once everyone has signed.</p>
+{{else}}<p style="margin:0;font-size:14px;color:#52525b;">You will receive the completed document and completion certificate shortly.</p>{{end}}{{end}}

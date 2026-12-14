@@ -1,0 +1,4 @@
+{{define "body"}}<p style="margin:0 0 16px 0;font-size:15px;color:#18181b;">{{.Greeting}}</p>
+<p style="margin:0 0 16px 0;font-size:15px;color:#18181b;">{{if .SenderName}}<strong>{{.SenderName}}</strong> has voided{{else}}The sender has voided{{end}} the signature request for <strong>{{.DocumentTitle}}</strong>{{if .VoidedAt}} on {{.VoidedAt}}{{end}}.</p>
+{{if .Reason}}<div style="margin:0 0 20px 0;padding:12px 16px;background-color:#f4f4f5;border-left:3px solid {{.Brand.AccentColorCSS}};border-radius:4px;font-size:14px;color:#27272a;"><strong style="display:block;margin-bottom:4px;font-size:12px;text-transform:uppercase;letter-spacing:0.04em;color:#52525b;">Reason</strong><span style="white-space:pre-line;">{{.Reason}}</span></div>
+{{end}}<p style="margin:0;font-size:14px;color:#52525b;">Your signing link is no longer active and no further action is needed.</p>{{end}}

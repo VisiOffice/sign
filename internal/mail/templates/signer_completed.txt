@@ -1,0 +1,5 @@
+{{define "body"}}{{.Greeting}}
+
+Your signature on "{{.DocumentTitle}}" has been recorded{{if .SignedAt}} on {{.SignedAt}}{{end}}.
+
+{{if .WaitingForOthers}}We are still waiting for the remaining signer(s). You will receive the completed document and completion certificate once everyone has signed.{{else}}You will receive the completed document and completion certificate shortly.{{end}}{{end}}

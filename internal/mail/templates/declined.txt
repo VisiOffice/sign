@@ -1,0 +1,9 @@
+{{define "body"}}{{.Greeting}}
+
+{{.Signer}}{{if .ShowEmail}} ({{.SignerEmail}}){{end}} declined to sign "{{.DocumentTitle}}"{{if .DeclinedAt}} on {{.DeclinedAt}}{{end}}.
+{{if .Reason}}
+Reason given:
+{{.Reason}}
+{{end}}{{if .EnvelopeURL}}
+View document:
+{{.EnvelopeURL}}{{end}}{{end}}

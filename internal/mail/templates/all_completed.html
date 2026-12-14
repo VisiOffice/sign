@@ -1,0 +1,8 @@
+{{define "body"}}<p style="margin:0 0 16px 0;font-size:15px;color:#18181b;">{{.Greeting}}</p>
+<p style="margin:0 0 16px 0;font-size:15px;color:#18181b;">All parties have signed <strong>{{.DocumentTitle}}</strong>{{if .CompletedAt}} as of {{.CompletedAt}}{{end}}.</p>
+{{if .HasAttachments}}<p style="margin:0 0 16px 0;font-size:14px;color:#27272a;">The signed document and completion certificate are attached to this email.</p>
+{{else if .AttachmentsOmitted}}<p style="margin:0 0 16px 0;font-size:14px;color:#27272a;">The signed files exceed the email attachment size limit. Use the links below to download your copies.</p>
+{{else}}<p style="margin:0 0 16px 0;font-size:14px;color:#27272a;">Your completed documents are ready to download below.</p>
+{{end}}{{if .DocumentURL}}<p style="margin:16px 0 12px 0;"><a href="{{.DocumentURL}}" style="display:inline-block;background-color:{{.Brand.AccentColorCSS}};color:#ffffff;text-decoration:none;font-size:15px;font-weight:600;padding:12px 24px;border-radius:6px;">Download signed PDF</a></p>
+{{end}}{{if .CertificateURL}}<p style="margin:0 0 16px 0;font-size:14px;"><a href="{{.CertificateURL}}" style="color:{{.Brand.AccentColorCSS}};text-decoration:underline;font-weight:600;">Download completion certificate</a></p>
+{{end}}{{if or .DocumentURL .CertificateURL}}<p style="margin:16px 0 0 0;font-size:12px;color:#71717a;word-break:break-all;">Direct links:{{if .DocumentURL}}<br>Signed PDF: {{.DocumentURL}}{{end}}{{if .CertificateURL}}<br>Completion certificate: {{.CertificateURL}}{{end}}</p>{{end}}{{end}}

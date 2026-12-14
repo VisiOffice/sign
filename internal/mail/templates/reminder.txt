@@ -1,0 +1,11 @@
+{{define "body"}}{{.Greeting}}
+
+This is a reminder that "{{.DocumentTitle}}"{{if .SenderName}} from {{.SenderName}}{{end}} is still waiting for your signature.
+{{if .Message}}
+Message from sender:
+{{.Message}}
+{{end}}
+Review and sign the document:
+{{.SigningURL}}
+{{if .ExpiresAt}}
+This signing link expires on {{.ExpiresAt}}.{{end}}{{end}}
