@@ -120,15 +120,16 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestS3Fake(t *testing.T) {
-	for _, lock := range []bool{false, true} {
-		t.Run(fmt.Sprintf("object_lock=%v", lock), func(t *testing.T) {
+	for _, protection := range []string{"none", "object-lock"} {
+		t.Run(protection, func(t *testing.T) {
+			lock := protection == "object-lock"
 			fake := newFakeS3("files", lock)
 			srv := httptest.NewServer(fake)
 			defer srv.Close()
 			s, err := blob.NewS3(context.Background(), blob.S3Config{
 				Endpoint: srv.URL, Bucket: "files", Region: "us-east-1",
 				AccessKeyID: "test", SecretAccessKey: "test", PathStyle: true,
-				HTTPClient: srv.Client(),
+				Lock: protection, HTTPClient: srv.Client(),
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -171,17 +172,103 @@ func TestS3MissingBucket(t *testing.T) {
 	srv := httptest.NewServer(newFakeS3("files", false))
 	defer srv.Close()
 	_, err := blob.NewS3(context.Background(), blob.S3Config{
-		Endpoint: srv.URL, Bucket: "other", AccessKeyID: "a", SecretAccessKey: "b", PathStyle: true, HTTPClient: srv.Client(),
+		Endpoint: srv.URL, Bucket: "other", Lock: "object-lock", AccessKeyID: "a", SecretAccessKey: "b", PathStyle: true, HTTPClient: srv.Client(),
 	})
-	if err == nil || !strings.Contains(err.Error(), "does not exist") {
+	if err == nil || !strings.Contains(err.Error(), "NoSuchBucket") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// Exercise the signed SDK requests and XML error decoding, including the exact R2 refusal.
+func TestS3StartupProtection(t *testing.T) {
+	const canary = "/files/finished/_lock-canary/probe"
+	type reply struct {
+		method, path string
+		status       int
+		code         string
+	}
+	probe := func(status int, code string) reply { return reply{"GET", "/files?object-lock", status, code} }
+	put := func(status int, code string) reply { return reply{"PUT", canary, status, code} }
+	del := func(status int, code string) reply { return reply{"DELETE", canary, status, code} }
+	const locked = "ObjectLockedByBucketPolicy"
+	for _, tc := range []struct {
+		name, mode string
+		replies    []reply
+		wantErr    string
+	}{
+		{"none skips checks", "none", nil, ""},
+		{"missing expectation", "", nil, "storage.lock"},
+		{"access denied", "object-lock", []reply{probe(403, "AccessDenied")}, "AccessDenied"},
+		{"probe unsupported", "object-lock", []reply{probe(501, "NotImplemented")}, "NotImplemented"},
+		{"probe missing enabled flag", "object-lock", []reply{probe(200, "")}, "requires Object Lock enabled"},
+		{"canary deleted", "bucket-rules", []reply{put(200, ""), del(204, "")}, "allowed deletion"},
+		{"rule blocks delete", "bucket-rules", []reply{put(200, ""), del(409, locked)}, ""},
+		{"rule blocks overwrite on restart", "bucket-rules", []reply{put(409, locked)}, ""},
+		{"write unauthorized", "bucket-rules", []reply{put(403, "AccessDenied")}, "writing canary"},
+		{"delete unauthorized", "bucket-rules", []reply{put(200, ""), del(403, "AccessDenied")}, "deleting canary"},
+		{"unrelated conflict", "bucket-rules", []reply{put(200, ""), del(409, "OperationAborted")}, "OperationAborted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			remaining := tc.replies
+			checkFile := tc.mode == "bucket-rules" && tc.wantErr == ""
+			const file = "finished/org/envelope/digest/signed.pdf"
+			if checkFile {
+				// Lock checks existence. The bucket rule already protected this upload.
+				remaining = append(remaining, reply{"HEAD", "/files/" + file, 200, ""})
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if len(remaining) == 0 {
+					t.Errorf("unexpected %s %s", r.Method, r.URL)
+					w.WriteHeader(400)
+					return
+				}
+				want := remaining[0]
+				remaining = remaining[1:]
+				path := r.URL.Path
+				if r.URL.Query().Has("object-lock") {
+					path = strings.TrimSuffix(path, "/") + "?object-lock"
+				}
+				if r.Method != want.method || path != want.path || r.URL.Query().Has("retention") {
+					t.Errorf("got %s %s, want %s %s", r.Method, r.URL, want.method, want.path)
+				}
+				if r.Method == "PUT" {
+					body, err := io.ReadAll(r.Body)
+					if err != nil || len(body) != 1 || r.Header.Get("If-None-Match") != "" || r.Header.Get("X-Amz-Object-Lock-Mode") != "" {
+						t.Error("expected an unconditional one-byte canary write")
+					}
+				}
+				if want.code != "" {
+					s3Error(w, want.status, want.code)
+				} else if r.Method == "GET" {
+					fmt.Fprint(w, "<ObjectLockConfiguration/>")
+				} else {
+					w.WriteHeader(want.status)
+				}
+			}))
+			cfg := blob.S3Config{Endpoint: srv.URL, Bucket: "files", PathStyle: true,
+				AccessKeyID: "test", SecretAccessKey: "test", HTTPClient: srv.Client(), Lock: tc.mode}
+			s, err := blob.NewS3(t.Context(), cfg)
+			if checkFile && err == nil {
+				err = s.Lock(t.Context(), file)
+			}
+			srv.Close()
+			if len(remaining) != 0 {
+				t.Errorf("missing requests: %v", remaining)
+			}
+			if tc.wantErr == "" {
+				if err != nil || s == nil {
+					t.Fatalf("NewS3: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) || s != nil {
+				t.Fatalf("NewS3 returned store=%t, err=%v; want %q", s != nil, err, tc.wantErr)
+			}
+		})
 	}
 }
 
 // TestS3Real runs against a real bucket when VISISIGN_TEST_S3_BUCKET is set, with
 // VISISIGN_TEST_S3_ENDPOINT, _REGION, _ACCESS_KEY_ID, _SECRET_ACCESS_KEY and _PATH_STYLE=true.
-// Objects go under a random prefix; locked ones are left behind (retention one minute when the
-// bucket has Object Lock).
+// Set _LOCK to object-lock or none. Objects go under a random prefix; per-object retention lasts one minute.
 func TestS3Real(t *testing.T) {
 	bucket := os.Getenv("VISISIGN_TEST_S3_BUCKET")
 	if bucket == "" {
@@ -194,6 +281,7 @@ func TestS3Real(t *testing.T) {
 		AccessKeyID:     os.Getenv("VISISIGN_TEST_S3_ACCESS_KEY_ID"),
 		SecretAccessKey: os.Getenv("VISISIGN_TEST_S3_SECRET_ACCESS_KEY"),
 		PathStyle:       os.Getenv("VISISIGN_TEST_S3_PATH_STYLE") == "true",
+		Lock:            os.Getenv("VISISIGN_TEST_S3_LOCK"),
 		LockRetention:   time.Minute,
 	})
 	if err != nil {

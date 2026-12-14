@@ -74,6 +74,7 @@ absolute = "12h"
 	env := []string{
 		"VISISIGN_ADDR=:9100",
 		"VISISIGN_STORAGE_BUCKET=other",
+		"VISISIGN_STORAGE_LOCK=bucket-rules",
 		"VISISIGN_AUTH_OIDC_ALLOWED_DOMAINS=a.com, b.com",
 		"VISISIGN_SESSION_IDLE=45m",
 		"VISISIGN_AUTH_BUILTIN=false",
@@ -96,6 +97,7 @@ absolute = "12h"
 	}{
 		{"addr", cfg.Addr, ":9100"},
 		{"bucket", cfg.Storage.Bucket, "other"},
+		{"lock", cfg.Storage.Lock, "bucket-rules"},
 		{"region", cfg.Storage.Region, "us-east-1"},
 		{"domains", strings.Join(cfg.Auth.OIDC.AllowedDomains, "|"), "a.com|b.com"},
 		{"idle", cfg.Session.Idle, 45 * time.Minute},
@@ -179,18 +181,45 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+func TestStorageLock(t *testing.T) {
+	c := Default()
+	c.Storage.Backend = "s3"
+	c.Storage.Bucket, c.Storage.Region = "files", "auto"
+	c.Storage.AccessKeyID, c.Storage.SecretAccessKey = "a", "b"
+	for _, mode := range []string{"", "auto", "none", "object-lock", "bucket-rules"} {
+		c.Storage.Lock = mode
+		err := c.Validate()
+		switch mode {
+		case "", "auto":
+			if err == nil || !strings.Contains(err.Error(), "storage.lock") {
+				t.Errorf("accepted missing or unknown storage.lock %q: %v", mode, err)
+			}
+		default:
+			if err != nil {
+				t.Errorf("%q: %v", mode, err)
+			}
+		}
+	}
+	c.Storage.Backend = "disk"
+	if err := c.Validate(); err == nil {
+		t.Error("disk accepted an S3 lock requirement")
+	}
+}
+
 func TestSecretsNeverPrinted(t *testing.T) {
 	c := Default()
-	c.DatabaseURL = "postgres://visisign:dbpass123@db/visisign?sslmode=disable"
+	c.DatabaseURL = "postgres://dbuser123:dbpass123@db/visisign?sslmode=disable"
+	c.Seal.TSAURL = "https://tsa.example/timestamp?token=tsaToken123"
 	c.Storage.AccessKeyID = "AKIAKEYID123"
 	c.Storage.SecretAccessKey = "s3secret123"
 	c.Auth.OIDC.ClientSecret = "oidcsecret123"
+	c.Mail.SMTPUser = "SEScredential123"
 	c.Mail.SMTPPassword = "smtppass123"
-	secrets := []string{"dbpass123", "AKIAKEYID123", "s3secret123", "oidcsecret123", "smtppass123"}
+	secrets := []string{"dbuser123", "dbpass123", "tsaToken123", "AKIAKEYID123", "s3secret123", "oidcsecret123", "smtppass123", "SEScredential123"}
 
 	var logBuf bytes.Buffer
-	slog.New(slog.NewJSONHandler(&logBuf, nil)).Info("config", "config", c)
-	slog.New(slog.NewTextHandler(&logBuf, nil)).Info("config", "config", c, "storage", c.Storage)
+	slog.New(slog.NewJSONHandler(&logBuf, nil)).Info("config", "config", c, "mail", c.Mail)
+	slog.New(slog.NewTextHandler(&logBuf, nil)).Info("config", "config", c, "storage", c.Storage, "mail", c.Mail)
 
 	outputs := []string{
 		c.String(),
@@ -206,6 +235,9 @@ func TestSecretsNeverPrinted(t *testing.T) {
 			}
 		}
 	}
+	if !strings.Contains(c.String(), `mail.smtp_user="[redacted]"`) || c.Mail.SMTPUser != "SEScredential123" {
+		t.Fatal("expected the credential ID to be redacted only in the log representation")
+	}
 	if !strings.Contains(c.String(), `storage.backend="disk"`) {
 		t.Errorf("String() missing non-secret values: %s", c.String())
 	}
@@ -213,8 +245,8 @@ func TestSecretsNeverPrinted(t *testing.T) {
 
 func TestRedactURL(t *testing.T) {
 	tests := map[string]string{
-		"postgres://u:pw@h/db":            "postgres://u:xxxxx@h/db",
-		"postgres://h/db?password=pw&x=1": "postgres://h/db?password=xxxxx&x=1",
+		"postgres://u:pw@h/db":            "postgres://h/db",
+		"postgres://h/db?password=pw&x=1": "postgres://h/db",
 		"sqlite://data/visisign.db":       "sqlite://data/visisign.db",
 		"host=h password=pw dbname=d":     "[redacted]",
 	}

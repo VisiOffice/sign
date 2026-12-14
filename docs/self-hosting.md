@@ -165,6 +165,8 @@ backend = "disk"
 path = "/data/files"
 ```
 
+Disk storage makes locked files read-only on the filesystem. Leave `storage.lock` unset.
+
 ### S3-compatible (AWS S3, Cloudflare R2, Backblaze B2, MinIO)
 
 ```toml
@@ -174,6 +176,7 @@ bucket = "visisign"
 region = "us-east-1"
 # endpoint = "https://<account>.r2.cloudflarestorage.com"   # leave unset for AWS
 # path_style = true                                         # MinIO and most self-hosted S3
+lock = "object-lock"         # required for S3, including upgrades
 lock_mode = "governance"     # or "compliance"
 lock_retention = "87600h"    # 10 years
 ```
@@ -183,9 +186,30 @@ export VISISIGN_STORAGE_ACCESS_KEY_ID='…'
 export VISISIGN_STORAGE_SECRET_ACCESS_KEY='…'
 ```
 
-If the bucket has Object Lock enabled (it must be turned on when the bucket is created),
-finished files get a retention period and the bucket itself refuses to change or delete them.
-Without it VisiSign warns at startup: files are then write-once only through VisiSign.
+When upgrading an existing S3 installation, set `storage.lock` or
+`VISISIGN_STORAGE_LOCK` before restarting. A missing setting or failed protection check
+stops startup before VisiSign serves `/up`.
+
+| `storage.lock` | Required bucket setup and startup behavior |
+| --- | --- |
+| `object-lock` | Enable S3 Object Lock on the bucket. Grant VisiSign permission to read the lock configuration and set object retention. Startup requires an enabled response from `GetObjectLockConfiguration`. When locking a file, VisiSign applies `lock_mode` and `lock_retention` with `PutObjectRetention`. |
+| `bucket-rules` | Configure retention in Cloudflare R2. Startup tests the rule with a canary. Cloudflare enforces the rule on matching uploads. |
+| `none` | Explicitly opt out of provider retention checks and per-object retention. VisiSign still uses write-once keys, checks file hashes on read, and refuses application-level deletes of locked files. |
+
+**Cloudflare R2.** Set `lock = "bucket-rules"`. In the bucket's **Settings → Bucket lock rules**,
+configure the required retention period for the entire `finished/` prefix. This covers signed
+PDFs, certificates, timestamp renewals, and the reserved `finished/_lock-canary/` prefix.
+Also cover `documents/` for originals and `imports/` for imported evidence, or use a bucket-wide rule.
+R2 supports ordinary `PutObject` uploads. Its S3 compatibility table marks
+`GetObjectLockConfiguration` and the `PutObject` Object Lock headers as unsupported and omits
+`PutObjectRetention` from the supported operations. [R2 S3 API compatibility](https://developers.cloudflare.com/r2/api/s3/api/)
+
+On startup VisiSign writes one byte to `finished/_lock-canary/probe`. If the write succeeds, it
+attempts to delete that key. On later starts the same write tests overwrite protection and keeps
+the storage cost at one byte. Only R2's HTTP 409 `ObjectLockedByBucketPolicy` confirms protection.
+A successful deletion, generic permission denial, or other inconclusive result stops startup.
+The check establishes enforcement on that key at startup. Verify prefix coverage and retention
+duration in Cloudflare, including after rule changes. [R2 bucket locks](https://developers.cloudflare.com/r2/buckets/bucket-locks/)
 
 ### Copies in the sender’s VisiOffice Drive
 

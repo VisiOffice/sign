@@ -26,7 +26,9 @@ type S3Config struct {
 	AccessKeyID     string
 	SecretAccessKey string
 	PathStyle       bool
-	// LockMode is "governance" or "compliance", used when the bucket has Object Lock.
+	// Lock selects the required bucket protection: object-lock, bucket-rules or none.
+	Lock string
+	// LockMode is "governance" or "compliance", used with object-lock.
 	LockMode string
 	// LockRetention is how long Object Lock retention lasts. Default 10 years.
 	LockRetention time.Duration
@@ -40,9 +42,8 @@ type S3Config struct {
 // with HEAD first for services that ignore that header. The body is buffered in memory, because
 // S3 needs the length up front and the container image has no temp directory.
 //
-// Lock sets Object Lock retention when the bucket has Object Lock enabled (detected by NewS3).
-// Otherwise the backend itself cannot make an object permanent: wrap it with Tracked so the lock
-// is recorded in the database and deletes are refused there.
+// In object-lock mode Lock sets per-object retention. In bucket-rules mode the provider
+// protects new objects under the configured rule. Tracked also enforces locks in VisiSign.
 type S3 struct {
 	client        *s3.Client
 	bucket        string
@@ -51,9 +52,7 @@ type S3 struct {
 	lockRetention time.Duration
 }
 
-// NewS3 connects to the bucket and detects whether it has Object Lock enabled. Network errors
-// fail; an API error from the Object Lock query (not configured, not supported, not allowed)
-// means no Object Lock.
+// NewS3 verifies the configured protection before returning a usable store.
 func NewS3(ctx context.Context, cfg S3Config) (*S3, error) {
 	if cfg.Bucket == "" {
 		return nil, errors.New("blob: s3 bucket is empty")
@@ -90,23 +89,73 @@ func NewS3(ctx context.Context, cfg S3Config) (*S3, error) {
 		s.lockRetention = 10 * 365 * 24 * time.Hour
 	}
 
-	out, err := s.client.GetObjectLockConfiguration(ctx, &s3.GetObjectLockConfigurationInput{Bucket: aws.String(cfg.Bucket)})
-	var apiErr smithy.APIError
-	switch {
-	case err == nil:
-		s.objectLock = out.ObjectLockConfiguration != nil &&
-			out.ObjectLockConfiguration.ObjectLockEnabled == types.ObjectLockEnabledEnabled
-	case errors.As(err, &apiErr) && apiErr.ErrorCode() == "NoSuchBucket":
-		return nil, fmt.Errorf("blob: s3 bucket %q does not exist", cfg.Bucket)
-	case errors.As(err, &apiErr):
-		s.objectLock = false
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	switch cfg.Lock {
+	case "none":
+	case "object-lock":
+		out, err := s.client.GetObjectLockConfiguration(ctx, &s3.GetObjectLockConfigurationInput{Bucket: aws.String(s.bucket)})
+		if err != nil {
+			return nil, fmt.Errorf("blob: storage.lock=object-lock: checking bucket %q: %w", s.bucket, probeError(err))
+		}
+		if out.ObjectLockConfiguration == nil || out.ObjectLockConfiguration.ObjectLockEnabled != types.ObjectLockEnabledEnabled {
+			return nil, fmt.Errorf("blob: storage.lock=object-lock requires Object Lock enabled on bucket %q", s.bucket)
+		}
+		s.objectLock = true
+	case "bucket-rules":
+		if err := s.checkBucketRules(ctx); err != nil {
+			return nil, fmt.Errorf("blob: storage.lock=bucket-rules: checking finished/ in bucket %q: %w", s.bucket, err)
+		}
 	default:
-		return nil, fmt.Errorf("blob: connecting to s3: %w", err)
+		return nil, errors.New("blob: storage.lock must be object-lock, bucket-rules or none")
 	}
 	return s, nil
 }
 
-// ObjectLock reports whether the bucket has Object Lock enabled.
+// Provider error messages can contain credential IDs or signing details.
+func probeError(err error) error {
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		return fmt.Errorf("S3 returned %s (HTTP %d)", apiErr.ErrorCode(), httpStatus(err))
+	}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	return errors.New("could not obtain an S3 response")
+}
+
+func refusedByBucketRule(err error) bool {
+	var apiErr smithy.APIError
+	return httpStatus(err) == http.StatusConflict && errors.As(err, &apiErr) && apiErr.ErrorCode() == "ObjectLockedByBucketPolicy"
+}
+
+func (s *S3) checkBucketRules(ctx context.Context) error {
+	// An unconditional write tests the provider directly. Put and Delete on the Store
+	// enforce VisiSign's own safeguards, which cannot establish provider retention.
+	const key = "finished/_lock-canary/probe"
+	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String(s.bucket), Key: aws.String(key), Body: strings.NewReader("1"),
+	})
+	if refusedByBucketRule(err) {
+		return nil // An earlier start created the canary and R2 refused the overwrite.
+	}
+	if err != nil {
+		return fmt.Errorf("writing canary %s: %w", key, probeError(err))
+	}
+	_, err = s.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)})
+	if refusedByBucketRule(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("deleting canary %s: %w", key, probeError(err))
+	}
+	return fmt.Errorf("bucket allowed deletion of %s (configure a bucket lock rule covering finished/)", key)
+}
+
+// ObjectLock reports whether this store applies per-object S3 retention.
 func (s *S3) ObjectLock() bool { return s.objectLock }
 
 func httpStatus(err error) int {

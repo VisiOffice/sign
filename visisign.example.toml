@@ -27,7 +27,11 @@ path = "/data/files"
 # access_key_id = ""
 # secret_access_key = ""
 # path_style = false                    # true for MinIO and most self-hosted S3
-# When the bucket has Object Lock enabled, finished files get a retention period:
+# S3 requires an explicit lock setting. Disk locks files read-only without this setting.
+# lock = "object-lock"                  # require S3 Object Lock, or choose "bucket-rules" or "none"
+# For R2 use "bucket-rules" and configure a Cloudflare lock rule for finished/ (including
+# finished/_lock-canary/). See docs/self-hosting.md for original and imported files.
+# "none" skips provider protection checks. The settings below apply only to "object-lock".
 # lock_mode = "governance"              # or "compliance" (cannot be shortened or removed)
 # lock_retention = "87600h"             # 10 years
 

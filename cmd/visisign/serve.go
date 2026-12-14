@@ -277,6 +277,7 @@ func openBlobs(ctx context.Context, cfg *config.Config, db *store.DB, logger *sl
 			AccessKeyID:     cfg.Storage.AccessKeyID.Reveal(),
 			SecretAccessKey: cfg.Storage.SecretAccessKey.Reveal(),
 			PathStyle:       cfg.Storage.PathStyle,
+			Lock:            cfg.Storage.Lock,
 			LockMode:        cfg.Storage.LockMode,
 			LockRetention:   cfg.Storage.LockRetention,
 		})
@@ -284,9 +285,9 @@ func openBlobs(ctx context.Context, cfg *config.Config, db *store.DB, logger *sl
 			return nil, nil, err
 		}
 		backend = s
-		logger.Info("file storage", "backend", "s3", "bucket", cfg.Storage.Bucket, "object_lock", s.ObjectLock())
-		if !s.ObjectLock() {
-			logger.Warn("s3 bucket has no Object Lock: finished files are write-once only through VisiSign (the database refuses deletes), not at the bucket")
+		logger.Info("file storage", "backend", "s3", "bucket", cfg.Storage.Bucket, "lock", cfg.Storage.Lock)
+		if cfg.Storage.Lock == "none" {
+			logger.Warn("storage.lock=none: VisiSign enforces write-once access without verifying bucket retention")
 		}
 	case "drive":
 		// Fail closed: the stub would accept the setting and then lose every upload.

@@ -95,8 +95,9 @@ type Storage struct {
 	SecretAccessKey Secret `toml:"secret_access_key"`
 	// PathStyle uses https://endpoint/bucket/key addressing (MinIO and most self-hosted S3).
 	PathStyle bool `toml:"path_style"`
-	// LockMode is the S3 Object Lock retention mode used for finished files when the bucket has
-	// Object Lock enabled: governance or compliance.
+	// Lock selects the required S3 protection. Required for S3, omitted for disk.
+	Lock string `toml:"lock"`
+	// LockMode is governance or compliance for finished files in object-lock mode.
 	LockMode string `toml:"lock_mode"`
 	// LockRetention is how long Object Lock retention lasts.
 	LockRetention time.Duration `toml:"lock_retention"`
@@ -160,6 +161,18 @@ type Mail struct {
 	SMTPUser     string `toml:"smtp_user"`
 	SMTPPassword Secret `toml:"smtp_password"`
 }
+
+// Keep the SMTP username usable by the mail transport while hiding the credential ID in logs.
+type printableMail Mail
+
+func (m Mail) forLog() printableMail {
+	m.SMTPUser = Secret(m.SMTPUser).String()
+	return printableMail(m)
+}
+
+func (m Mail) String() string       { return fmt.Sprint(m.forLog()) }
+func (m Mail) GoString() string     { return fmt.Sprintf("%#v", m.forLog()) }
+func (m Mail) LogValue() slog.Value { return slog.AnyValue(m.forLog()) }
 
 // Session sets signed-in session limits.
 type Session struct {
@@ -375,6 +388,9 @@ func (c *Config) Validate() error {
 	}
 
 	s := c.Storage
+	if s.Backend != "s3" && s.Lock != "" {
+		bad("storage.lock applies only to the s3 backend")
+	}
 	switch s.Backend {
 	case "disk":
 		if s.Path == "" {
@@ -395,13 +411,17 @@ func (c *Config) Validate() error {
 		if s.AccessKeyID == "" || s.SecretAccessKey == "" {
 			bad("storage.access_key_id and storage.secret_access_key must be set for the s3 backend")
 		}
-		switch s.LockMode {
-		case "governance", "compliance":
+		switch s.Lock {
+		case "none", "bucket-rules":
+		case "object-lock":
+			if s.LockMode != "governance" && s.LockMode != "compliance" {
+				bad("storage.lock_mode must be governance or compliance")
+			}
+			if s.LockRetention < 24*time.Hour {
+				bad("storage.lock_retention must be at least 24h")
+			}
 		default:
-			bad("storage.lock_mode must be governance or compliance")
-		}
-		if s.LockRetention < 24*time.Hour {
-			bad("storage.lock_retention must be at least 24h")
+			bad("storage.lock must be object-lock, bucket-rules or none for the s3 backend")
 		}
 	case "drive":
 	default:
@@ -525,6 +545,7 @@ func (c Config) String() string {
 func (c Config) GoString() string { return "config.Config{" + c.String() + "}" }
 
 func (c Config) redactedPairs() [][2]string {
+	c.Mail = Mail(c.Mail.forLog())
 	fields := map[string]field{}
 	collect(reflect.ValueOf(&c).Elem(), "", fields)
 	var out [][2]string
@@ -540,7 +561,8 @@ func (c Config) redactedPairs() [][2]string {
 		default:
 			s = fmt.Sprint(x)
 		}
-		if f.key == "database_url" {
+		switch f.key {
+		case "database_url", "storage.endpoint", "drive.url", "auth.oidc.issuer", "seal.tsa_url", "base_url":
 			s = RedactURL(s)
 		}
 		out = append(out, [2]string{f.key, s})
@@ -549,26 +571,18 @@ func (c Config) redactedPairs() [][2]string {
 	return out
 }
 
-// RedactURL hides the password in a URL such as a database URL. Anything that does not parse
-// as a URL but looks like it carries a password is hidden entirely.
+// RedactURL omits userinfo, query data and fragments that may carry credentials.
 func RedactURL(s string) string {
+	if s == "" {
+		return ""
+	}
 	u, err := url.Parse(s)
-	if err != nil || !strings.Contains(s, "://") {
-		if strings.Contains(strings.ToLower(s), "password") {
-			return redacted
-		}
-		return s
+	if err != nil || u.Scheme == "" || !strings.Contains(s, "://") {
+		return redacted
 	}
-	q := u.Query()
-	changed := false
-	for k := range q {
-		if strings.Contains(strings.ToLower(k), "password") {
-			q.Set(k, "xxxxx")
-			changed = true
-		}
-	}
-	if changed {
-		u.RawQuery = q.Encode()
-	}
-	return u.Redacted()
+	u.User = nil
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	return u.String()
 }
