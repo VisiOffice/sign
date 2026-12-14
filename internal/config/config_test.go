@@ -285,3 +285,21 @@ client_secret = "oidc"
 		}
 	}
 }
+
+func TestLTVPolicy(t *testing.T) {
+	cfg := Default()
+	if cfg.LTV.Enabled || cfg.LTV.RenewalWindow != 365*24*time.Hour || cfg.LTV.ImprintHash != "sha256" {
+		t.Fatal(cfg.LTV)
+	}
+	file := writeFile(t, "[ltv]\nenabled=true\nrenewal_window='720h'\nimprint_hash='sha384'\n")
+	got, _, err := Load(file, true, []string{"VISISIGN_LTV_IMPRINT_HASH=sha512"})
+	if err != nil || !got.LTV.Enabled || got.LTV.RenewalWindow != 720*time.Hour || got.LTV.ImprintHash != "sha512" {
+		t.Fatalf("%v: %v", got, err)
+	}
+	got.LTV.RenewalWindow = 0
+	got.LTV.ImprintHash = "sha1"
+	err = got.Validate()
+	if err == nil || !strings.Contains(err.Error(), "ltv.renewal_window") || !strings.Contains(err.Error(), "ltv.imprint_hash") {
+		t.Fatal(err)
+	}
+}

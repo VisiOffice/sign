@@ -6,20 +6,21 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"time"
 
 	"github.com/VisiOffice/sign/internal/config"
 	"github.com/VisiOffice/sign/internal/pdfsign/seal"
 )
 
-func sealDocument(ctx context.Context, pdf []byte, cfg config.Seal) ([]byte, error) {
+func sealDocument(ctx context.Context, pdf []byte, cfg config.Seal) ([]byte, time.Time, error) {
 	// Load on each attempt, so a corrected or rotated key pair can unblock a retry.
 	pair, err := tls.LoadX509KeyPair(cfg.Cert, cfg.Key)
 	if err != nil {
-		return nil, errors.New("loading seal certificate and private key failed")
+		return nil, time.Time{}, errors.New("loading seal certificate and private key failed")
 	}
 	signer, ok := pair.PrivateKey.(crypto.Signer)
 	if !ok {
-		return nil, errors.New("unsupported seal private key")
+		return nil, time.Time{}, errors.New("unsupported seal private key")
 	}
 	roots, err := x509.SystemCertPool()
 	if err != nil {
@@ -29,7 +30,7 @@ func sealDocument(ctx context.Context, pdf []byte, cfg config.Seal) ([]byte, err
 	for i, der := range pair.Certificate {
 		cert, err := x509.ParseCertificate(der)
 		if err != nil {
-			return nil, errors.New("invalid seal certificate chain")
+			return nil, time.Time{}, errors.New("invalid seal certificate chain")
 		}
 		opts.Chain = append(opts.Chain, cert)
 		// Operators may include a private self-signed root in the configured PEM bundle.
@@ -38,9 +39,9 @@ func sealDocument(ctx context.Context, pdf []byte, cfg config.Seal) ([]byte, err
 			roots.AddCert(cert)
 		}
 	}
-	sealed, _, err := seal.Seal(ctx, pdf, opts)
+	sealed, report, err := seal.Seal(ctx, pdf, opts)
 	if err != nil {
-		return nil, errors.New("sealing finished PDF failed")
+		return nil, time.Time{}, errors.New("sealing finished PDF failed")
 	}
-	return sealed, nil
+	return sealed, report.TimestampPathExpiry, nil
 }

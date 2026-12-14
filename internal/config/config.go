@@ -68,6 +68,7 @@ type Config struct {
 	Mail    Mail    `toml:"mail"`
 	Session Session `toml:"session"`
 	Seal    Seal    `toml:"seal"`
+	LTV     LTV     `toml:"ltv"`
 	Jobs    Jobs    `toml:"jobs"`
 }
 
@@ -173,6 +174,13 @@ type Seal struct {
 	Level  string `toml:"level"`
 }
 
+// LTV configures renewal of archive timestamps on completed documents.
+type LTV struct {
+	Enabled       bool          `toml:"enabled"`
+	RenewalWindow time.Duration `toml:"renewal_window"`
+	ImprintHash   string        `toml:"imprint_hash"`
+}
+
 // Jobs configures the background job queue.
 type Jobs struct {
 	// Workers is the number of concurrent workers on Postgres. SQLite always uses one.
@@ -197,6 +205,7 @@ func Default() Config {
 		Auth:    Auth{Builtin: true, OIDC: OIDC{NewUsers: "invite"}},
 		Mail:    Mail{SMTPPort: 587},
 		Session: Session{Idle: 7 * 24 * time.Hour, Absolute: 30 * 24 * time.Hour},
+		LTV:     LTV{RenewalWindow: 365 * 24 * time.Hour, ImprintHash: "sha256"},
 		Seal:    Seal{Level: "B-T"},
 		Jobs:    Jobs{Workers: 4},
 	}
@@ -462,6 +471,15 @@ func (c *Config) Validate() error {
 				bad("server.trusted_proxies: %q is not a CIDR or IP address", p)
 			}
 		}
+	}
+
+	if c.LTV.RenewalWindow <= 0 {
+		bad("ltv.renewal_window must be positive")
+	}
+	switch c.LTV.ImprintHash {
+	case "sha256", "sha384", "sha512":
+	default:
+		bad("ltv.imprint_hash must be sha256, sha384 or sha512")
 	}
 
 	if c.Jobs.Workers < 1 {

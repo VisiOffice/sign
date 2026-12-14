@@ -7,8 +7,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/rand"
-	"crypto/sha256"
 
 	"errors"
 	"fmt"
@@ -239,8 +239,8 @@ func prepare(ctx context.Context, src []byte, o Options, now time.Time, docTime 
 	return prepared{out, open, end}, nil
 }
 
-func (p prepared) digest() []byte {
-	h := sha256.New()
+func (p prepared) digest(hash crypto.Hash) []byte {
+	h := hash.New()
 	h.Write(p.pdf[:p.open])
 	h.Write(p.pdf[p.end:])
 	return h.Sum(nil)

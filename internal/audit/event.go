@@ -19,6 +19,7 @@ const (
 	ActionEnvelopeExpired   Action = "envelope.expired"
 	ActionEnvelopeCorrected Action = "envelope.corrected"
 	ActionEnvelopeFinalized Action = "envelope.finalized"
+	ActionTimestampRenewed  Action = "envelope.timestamp_renewed"
 	ActionSignerViewed      Action = "signer.viewed"
 	ActionSignerVerified    Action = "signer.verified"
 	ActionSignerConsent     Action = "signer.consent"
@@ -34,7 +35,7 @@ var knownActions = map[Action]bool{
 	ActionEnvelopeExpired: true, ActionEnvelopeCorrected: true, ActionEnvelopeFinalized: true,
 	ActionSignerViewed: true, ActionSignerVerified: true, ActionSignerConsent: true,
 	ActionSignerSigned: true, ActionSignerDeclined: true, ActionSignerReminded: true,
-	ActionFieldFilled: true, ActionEmailDelivered: true,
+	ActionTimestampRenewed: true, ActionFieldFilled: true, ActionEmailDelivered: true,
 }
 
 // Valid reports whether a is one of the defined actions.

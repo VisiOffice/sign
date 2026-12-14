@@ -19,6 +19,7 @@ import (
 	"github.com/VisiOffice/sign/internal/envelope"
 	"github.com/VisiOffice/sign/internal/finalize"
 	"github.com/VisiOffice/sign/internal/jobs"
+	"github.com/VisiOffice/sign/internal/ltv"
 	"github.com/VisiOffice/sign/internal/mail"
 	"github.com/VisiOffice/sign/internal/orgs"
 	"github.com/VisiOffice/sign/internal/publicapi"
@@ -90,6 +91,11 @@ func serve(ctx context.Context, args []string, stderr io.Writer, environ []strin
 		return err
 	}
 	finisher := finalize.New(db, backend, *cfg)
+	// Timestamp renewal for long-term validation; off unless [ltv] is enabled with a TSA.
+	renewer := ltv.New(db, backend, *cfg)
+	if err := renewer.Register(queue); err != nil {
+		return err
+	}
 	if err := finisher.Register(queue); err != nil {
 		return err
 	}
@@ -154,6 +160,12 @@ func serve(ctx context.Context, args []string, stderr io.Writer, environ []strin
 		}
 	}
 
+	if err := renewer.Start(ctx); err != nil {
+		stopCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		stopQueue(stopCtx)
+		return err
+	}
 	if err := copier.Start(ctx); err != nil {
 		stopCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()

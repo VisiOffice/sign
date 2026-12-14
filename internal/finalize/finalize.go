@@ -143,25 +143,29 @@ func (s *Service) prepare(ctx context.Context, tx *store.Tx, id string) error {
 	if len(report.Skipped) != 0 {
 		return errors.New("stamping omitted a filled field")
 	}
+	var expiry sql.NullTime
 	level := ""
 	if s.seal.Cert != "" || s.seal.Key != "" {
 		level = s.seal.Level
-		signed, err = sealDocument(ctx, signed, s.seal)
+		signed, expiry.Time, err = sealDocument(ctx, signed, s.seal)
 		if err != nil {
 			return err
 		}
+		expiry.Valid = !expiry.Time.IsZero()
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO finalize_pending (envelope_id,signed_pdf,signed_sha256,seal_level,prepared_at) VALUES (?,?,?,?,?)
+	_, err = tx.ExecContext(ctx, `INSERT INTO finalize_pending (envelope_id,signed_pdf,signed_sha256,seal_level,prepared_at,tsa_expires_at) VALUES (?,?,?,?,?,?)
 		ON CONFLICT (envelope_id) DO UPDATE SET signed_pdf=excluded.signed_pdf,signed_sha256=excluded.signed_sha256,
-		seal_level=excluded.seal_level,prepared_at=excluded.prepared_at`, id, signed, digest(signed), level, store.Now())
+		seal_level=excluded.seal_level,prepared_at=excluded.prepared_at,tsa_expires_at=excluded.tsa_expires_at`, id, signed, digest(signed), level, store.Now(), expiry)
 	return err
 }
 
 func (s *Service) publish(ctx context.Context, tx *store.Tx, id string) error {
 	var signed []byte
 	var sha string
+	var level string
+	var expiry sql.NullTime
 	var prepared time.Time
-	err := tx.QueryRowContext(ctx, "SELECT signed_pdf,signed_sha256,prepared_at FROM finalize_pending WHERE envelope_id=?", id).Scan(&signed, &sha, &prepared)
+	err := tx.QueryRowContext(ctx, "SELECT signed_pdf,signed_sha256,prepared_at,seal_level,tsa_expires_at FROM finalize_pending WHERE envelope_id=?", id).Scan(&signed, &sha, &prepared, &level, &expiry)
 	if err != nil {
 		return err
 	}
@@ -185,6 +189,12 @@ func (s *Service) publish(ctx context.Context, tx *store.Tx, id string) error {
 	certFile, err := s.storeFile(ctx, tx, org, id, "certificate.pdf", cert, digest(cert), data.CompletedAt)
 	if err != nil {
 		return err
+	}
+
+	if level == "B-LT" || level == "B-LTA" {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO ltv_documents(envelope_id,expires_at,imprint_bits) VALUES (?,?,256)", id, expiry); err != nil {
+			return err
+		}
 	}
 
 	meta := map[string]any{"signed_pdf_sha256": sha, "certificate_sha256": certFile.SHA256}

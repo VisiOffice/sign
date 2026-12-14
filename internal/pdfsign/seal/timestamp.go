@@ -63,10 +63,14 @@ type timeToken struct {
 }
 
 func (op operation) timestamp(ctx context.Context, digest []byte) (timeToken, error) {
+	return op.requestTimestamp(ctx, crypto.SHA256, digest)
+}
+
+func (op operation) requestTimestamp(ctx context.Context, hash crypto.Hash, digest []byte) (timeToken, error) {
 	var random [16]byte
 	rand.Read(random[:])
 	nonce := new(big.Int).SetBytes(random[:])
-	req := timestamp.Request{HashAlgorithm: crypto.SHA256, HashedMessage: digest, Certificates: true, Nonce: nonce}
+	req := timestamp.Request{HashAlgorithm: hash, HashedMessage: digest, Certificates: true, Nonce: nonce}
 	query, err := req.Marshal()
 	if err != nil {
 		return timeToken{}, fmt.Errorf("encoding timestamp request: %w", err)
@@ -89,12 +93,16 @@ func (op operation) timestamp(ctx context.Context, digest []byte) (timeToken, er
 	if err != nil {
 		return timeToken{}, errors.New("invalid timestamp signature or token")
 	}
-	if ts.HashAlgorithm != crypto.SHA256 || !bytes.Equal(ts.HashedMessage, digest) || ts.Nonce == nil || nonce.Cmp(ts.Nonce) != 0 {
+	if ts.HashAlgorithm != hash || !bytes.Equal(ts.HashedMessage, digest) || ts.Nonce == nil || nonce.Cmp(ts.Nonce) != 0 {
 		return timeToken{}, errors.New("timestamp imprint or nonce mismatch")
 	}
 	if ts.Time.Before(op.now.Add(-5*time.Minute)) || ts.Time.After(op.Now().Add(5*time.Minute)) {
 		return timeToken{}, errors.New("timestamp outside request time window")
 	}
+	return trustedToken(ts, op.Roots)
+}
+
+func trustedToken(ts *timestamp.Timestamp, roots *x509.CertPool) (timeToken, error) {
 	for _, ext := range ts.Extensions {
 		if ext.Critical {
 			return timeToken{}, errors.New("unsupported critical timestamp extension")
@@ -113,7 +121,7 @@ func (op operation) timestamp(ctx context.Context, digest []byte) (timeToken, er
 	if err := checkTokenAttributes(p7, ts.RawToken, cert); err != nil {
 		return timeToken{}, err
 	}
-	path, err := pathFor(cert, p7.Certificates, op.Roots, ts.Time, x509.ExtKeyUsageTimeStamping)
+	path, err := pathFor(cert, p7.Certificates, roots, ts.Time, x509.ExtKeyUsageTimeStamping)
 	if err != nil {
 		return timeToken{}, err
 	}

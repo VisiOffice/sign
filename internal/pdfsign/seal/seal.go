@@ -40,6 +40,7 @@ type Options struct {
 type Report struct {
 	Level                                 Level
 	SignatureTimestamp, DocumentTimestamp time.Time
+	TimestampPathExpiry                   time.Time // Earliest expiry in the latest timestamp path.
 	Certificates, OCSPResponses, CRLs     int
 }
 
@@ -149,12 +150,16 @@ func Seal(ctx context.Context, pdf []byte, opts Options) (sealed []byte, report 
 // returns a larger token, rebuild from the original revision and obtain a new
 // signature/token for the changed ByteRange. Never transplant the first token.
 func (op operation) signedRevision(ctx context.Context, src []byte, docTime bool, size int, makeDER func([]byte) ([]byte, timeToken, error)) ([]byte, timeToken, error) {
+	return op.signedRevisionWithHash(ctx, src, docTime, size, crypto.SHA256, makeDER)
+}
+
+func (op operation) signedRevisionWithHash(ctx context.Context, src []byte, docTime bool, size int, hash crypto.Hash, makeDER func([]byte) ([]byte, timeToken, error)) ([]byte, timeToken, error) {
 	for range 2 {
 		p, err := prepare(ctx, src, op.Options, op.now, docTime, size)
 		if err != nil {
 			return nil, timeToken{}, err
 		}
-		der, ts, err := makeDER(p.digest())
+		der, ts, err := makeDER(p.digest(hash))
 		if err != nil {
 			return nil, timeToken{}, err
 		}
@@ -203,6 +208,9 @@ func (op operation) seal(ctx context.Context, src []byte, path []*x509.Certifica
 		return nil, Report{}, err
 	}
 	report := Report{Level: op.Level, SignatureTimestamp: sigTime.at}
+	if len(sigTime.path) != 0 {
+		report.TimestampPathExpiry = sigTime.info(crypto.SHA256).ExpiresAt
+	}
 	if err := op.collect(ctx, sigTime.path, e); err != nil {
 		return nil, Report{}, fmt.Errorf("checking TSA path revocation: %w", err)
 	}
@@ -227,6 +235,7 @@ func (op operation) seal(ctx context.Context, src []byte, path []*x509.Certifica
 			return nil, Report{}, errors.New("document timestamp precedes signature timestamp or has a path outside the DSS")
 		}
 		report.DocumentTimestamp = archive.at
+		report.TimestampPathExpiry = archive.info(crypto.SHA256).ExpiresAt
 	}
 	return out, report, nil
 }

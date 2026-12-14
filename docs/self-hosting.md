@@ -285,3 +285,43 @@ finish for up to 30 seconds. Jobs interrupted by a crash are picked up again aft
 
 `GET /up` answers `{"status":"ok","version":"…"}` with status 200 once the server is serving.
 Use it for container and load-balancer health checks.
+
+## Long-term validation
+
+VisiSign can renew the archive timestamp on a completed PAdES B-LTA document.
+For a B-LT document, the first renewal uses the signature timestamp and adds
+its first document timestamp. Enable renewal with a configured `seal.tsa_url`
+and the following settings.
+
+```toml
+[ltv]
+enabled = true
+renewal_window = "8760h"  # 365 days before timestamp certificate expiry
+imprint_hash = "sha256"   # sha256, sha384 or sha512
+```
+
+The daily `ltv.renew_tick` checks the earliest certificate expiry in the latest
+timestamp's verified chain. Increasing `imprint_hash` also makes documents with
+weaker timestamp imprints due at the next tick. Keep the old and new TSA roots
+trusted during rotation. Renewal uses the system trust store and self-signed
+CAs in the configured seal certificate chain. It needs access to the TSA and
+the OCSP and CRL endpoints advertised by those certificates.
+
+Each renewal appends fresh validation evidence and an RFC 3161 document
+timestamp that covers the preceding PDF and the new evidence. It writes a new
+locked blob and records the predecessor, SHA-256, TSA certificate fingerprint
+and renewal date. An `envelope.timestamp_renewed` audit event binds the two
+file hashes. The ordinary signed-PDF download continues to serve the file
+identified by the completion certificate.
+
+Failed renewals retry independently. If the TSA keeps issuing with the same
+near-expiry certificate after a renewal, the worker checks again daily for a
+rotation. A missed expiry is reported as a failed job. A new timestamp issued
+after expiry cannot establish that the old evidence was still valid before
+that expiry. Include archive blobs and the database in backups.
+
+For server integration, construct `ltv.New(db, backend, cfg)` with the raw blob
+backend, call `Register(q)` before starting the queue, and call `Start(ctx)` to
+seed the daily job. Both calls are idle unless renewal is enabled and a TSA is
+configured. `Latest(ctx, actor, envelopeID)` returns the latest renewed version
+in the caller's organisation. Its `Bytes(ctx)` method verifies the stored hash.

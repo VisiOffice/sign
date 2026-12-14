@@ -22,7 +22,7 @@ without VisiSign's code. Test vectors: `testdata/vectors.json`.
 | `hash` | string | 64 lowercase hex digits: this event's hash |
 
 Actions: `envelope.created`, `envelope.sent`, `envelope.voided`, `envelope.expired`,
-`envelope.corrected`, `envelope.finalized`, `signer.viewed`, `signer.verified`, `signer.consent`,
+`envelope.corrected`, `envelope.finalized`, `envelope.timestamp_renewed`, `signer.viewed`, `signer.verified`, `signer.consent`,
 `signer.signed`, `signer.declined`, `signer.reminded`, `field.filled`, `email.delivered`.
 New actions may be added; a verifier should not reject an event for an action it does not know.
 
