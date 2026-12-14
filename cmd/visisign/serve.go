@@ -18,6 +18,7 @@ import (
 	"github.com/VisiOffice/sign/internal/finalize"
 	"github.com/VisiOffice/sign/internal/jobs"
 	"github.com/VisiOffice/sign/internal/mail"
+	"github.com/VisiOffice/sign/internal/orgs"
 	"github.com/VisiOffice/sign/internal/server"
 	"github.com/VisiOffice/sign/internal/signing"
 	"github.com/VisiOffice/sign/internal/store"
@@ -115,6 +116,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, environ []strin
 		Signing:   signer,
 		Finalize:  finisher,
 		Templates: templates.New(db, envelopes),
+		Orgs:      orgs.New(db),
 	})
 	if err != nil {
 		return err

@@ -46,6 +46,12 @@ function SettingsPage() {
   })
   const canAddPasskey = Boolean(optionsQuery.data?.passkey_enabled) && passkeysSupported()
 
+  const orgQuery = useQuery({
+    queryKey: ['settings', 'organisation'],
+    queryFn: () => api.getOrganisation(),
+    enabled: Boolean(meQuery.data?.organisation) && apiFeatures.organisationEdit,
+  })
+
   const membersQuery = useQuery({
     queryKey: ['settings', 'members'],
     queryFn: () => api.listMembers(),
@@ -63,13 +69,16 @@ function SettingsPage() {
   useEffect(() => {
     if (!meQuery.data) return
     setProfileName(meQuery.data.user.name)
-    const org = meQuery.data.organisation
+    const org = orgQuery.data?.organisation ?? meQuery.data.organisation
     if (org) {
       setOrgName(org.name)
       setOrgColor(org.brand_color || '#1e40af')
       setOrgLogo(org.logo_data_url)
+      if (org.brand_color) {
+        setBrandColor(org.brand_color)
+      }
     }
-  }, [meQuery.data])
+  }, [meQuery.data, orgQuery.data, setBrandColor])
 
   const profileMutation = useMutation({
     mutationFn: () => api.updateProfile({ name: profileName }),
@@ -103,6 +112,7 @@ function SettingsPage() {
         logo_data_url: orgLogo,
       }),
     onSuccess: (res) => {
+      queryClient.setQueryData(['settings', 'organisation'], res)
       queryClient.setQueryData(['auth', 'me'], (old: typeof meQuery.data) =>
         old ? { ...old, organisation: res.organisation } : old,
       )
@@ -139,8 +149,12 @@ function SettingsPage() {
 
   const handleLogoUpload = (file: File | undefined) => {
     if (!file) return
-    if (!file.type.startsWith('image/')) {
-      notify('Select a PNG, JPG, or SVG image.', 'error')
+    if (file.type !== 'image/png' && file.type !== 'image/jpeg') {
+      notify('Select a PNG or JPEG image.', 'error')
+      return
+    }
+    if (file.size > 200 * 1024) {
+      notify('Logo must be at most 200 KB.', 'error')
       return
     }
     const reader = new FileReader()
@@ -295,14 +309,16 @@ function SettingsPage() {
                 </p>
               </div>
 
-              {!apiFeatures.organisationEdit ? (
+              {!apiFeatures.organisationEdit || !canManage ? (
                 <div className="space-y-3 max-w-lg">
                   <div>
                     <FieldLabel htmlFor="org-name-ro">Organisation name</FieldLabel>
                     <Input id="org-name-ro" value={orgName} disabled />
                   </div>
                   <p className="text-xs text-[var(--text-muted)]">
-                    Renaming the organisation and branding are not available yet.
+                    {!apiFeatures.organisationEdit
+                      ? 'Renaming the organisation and branding are not available yet.'
+                      : 'Only owners and admins can edit organisation settings.'}
                   </p>
                 </div>
               ) : (
@@ -381,7 +397,7 @@ function SettingsPage() {
                       <input
                         ref={logoInputRef}
                         type="file"
-                        accept="image/*"
+                        accept="image/png,image/jpeg"
                         className="hidden"
                         onChange={(e) => handleLogoUpload(e.target.files?.[0])}
                       />
@@ -431,6 +447,12 @@ function SettingsPage() {
                     <ul className="divide-y divide-[var(--border-default)]">
                       {(membersQuery.data?.members ?? []).map((member) => {
                         const isSelf = member.id === user.id
+                        const isInvited = member.status === 'invited'
+                        const canChangeRole =
+                          !isSelf &&
+                          !isInvited &&
+                          canManage &&
+                          (user.role === 'owner' || member.role === 'admin')
                         return (
                           <li
                             key={member.id}
@@ -439,26 +461,27 @@ function SettingsPage() {
                             <div className="min-w-0">
                               <div className="flex items-center gap-2">
                                 <span className="text-sm font-medium truncate">
-                                  {member.name}
+                                  {member.name || member.email}
                                 </span>
                                 {isSelf && <Badge tone="brand">You</Badge>}
-                                {member.status === 'invited' && (
-                                  <Badge tone="warning">Invited</Badge>
-                                )}
+                                {isInvited && <Badge tone="warning">Invited</Badge>}
                               </div>
                               <p className="text-xs text-[var(--text-muted)] truncate">
-                                {member.email} · Joined {formatDateShort(member.joined_at)}
+                                {member.email} · {isInvited ? 'Invited' : 'Joined'}{' '}
+                                {formatDateShort(member.joined_at)}
                               </p>
                             </div>
 
                             <div className="flex items-center gap-2 shrink-0">
                               {member.role === 'owner' ? (
                                 <Badge>Owner</Badge>
+                              ) : isInvited ? (
+                                <Badge>{member.role === 'admin' ? 'Admin' : 'Member'}</Badge>
                               ) : (
                                 <Select
-                                  aria-label={`Role for ${member.name}`}
+                                  aria-label={`Role for ${member.name || member.email}`}
                                   value={member.role}
-                                  disabled={isSelf || !canManage || updateMemberMutation.isPending}
+                                  disabled={!canChangeRole || updateMemberMutation.isPending}
                                   onChange={(e) =>
                                     updateMemberMutation.mutate({
                                       id: member.id,
@@ -471,20 +494,22 @@ function SettingsPage() {
                                   <option value="member">Member</option>
                                 </Select>
                               )}
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                disabled={
-                                  isSelf ||
-                                  !canManage ||
-                                  member.role === 'owner' ||
-                                  removeMemberMutation.isPending
-                                }
-                                onClick={() => removeMemberMutation.mutate(member.id)}
-                                aria-label={`Remove ${member.name}`}
-                              >
-                                <Trash2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                              </Button>
+                              {!isInvited && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={
+                                    isSelf ||
+                                    !canManage ||
+                                    member.role === 'owner' ||
+                                    removeMemberMutation.isPending
+                                  }
+                                  onClick={() => removeMemberMutation.mutate(member.id)}
+                                  aria-label={`Remove ${member.name || member.email}`}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                                </Button>
+                              )}
                             </div>
                           </li>
                         )

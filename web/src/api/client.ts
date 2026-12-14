@@ -44,18 +44,18 @@ import {
 export const isMockApi = import.meta.env.VITE_MOCK_API === '1'
 
 /**
- * Features the web app has screens for but the server does not serve yet. They work against
- * the mock API only; the screens hide or disable them otherwise.
+ * Features gated on server support. Features not yet served work against the mock API only;
+ * the screens hide or disable them otherwise.
  */
 export const apiFeatures = {
   /** POST /api/envelopes/:id/remind */
   remind: isMockApi,
   /** PATCH /api/settings/profile */
-  profileEdit: isMockApi,
-  /** PATCH /api/settings/organisation */
-  organisationEdit: isMockApi,
+  profileEdit: true,
+  /** GET/PATCH /api/settings/organisation */
+  organisationEdit: true,
   /** GET/PATCH/DELETE /api/settings/members */
-  members: isMockApi,
+  members: true,
 }
 
 async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -308,6 +308,11 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(req),
     })
+  },
+
+  getOrganisation(): Promise<UpdateOrganisationResponse> {
+    if (isMockApi) return mockStore.getOrganisation()
+    return requestJson('/api/settings/organisation')
   },
 
   updateOrganisation(req: UpdateOrganisationRequest): Promise<UpdateOrganisationResponse> {

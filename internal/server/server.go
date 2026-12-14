@@ -17,6 +17,7 @@ import (
 	"github.com/VisiOffice/sign/internal/finalize"
 	"github.com/VisiOffice/sign/internal/httpx"
 	"github.com/VisiOffice/sign/internal/jobs"
+	"github.com/VisiOffice/sign/internal/orgs"
 	"github.com/VisiOffice/sign/internal/signing"
 	"github.com/VisiOffice/sign/internal/store"
 	"github.com/VisiOffice/sign/internal/templates"
@@ -42,6 +43,7 @@ type Deps struct {
 	Signing   *signing.Service
 	Finalize  *finalize.Service
 	Templates *templates.Service
+	Orgs      *orgs.Service
 
 	// Web serves the single-page app; nil uses the embedded build (internal/web).
 	Web http.Handler
@@ -52,7 +54,7 @@ func New(d Deps) (http.Handler, error) {
 	switch {
 	case d.Config == nil || d.DB == nil:
 		return nil, errors.New("server: Config and DB are required")
-	case d.Auth == nil || d.Envelopes == nil || d.APIKeys == nil || d.Signing == nil || d.Finalize == nil || d.Templates == nil:
+	case d.Auth == nil || d.Envelopes == nil || d.APIKeys == nil || d.Signing == nil || d.Finalize == nil || d.Templates == nil || d.Orgs == nil:
 		return nil, errors.New("server: Auth, Envelopes and APIKeys are required")
 	}
 	if d.Logger == nil {
@@ -104,6 +106,7 @@ func newRoutes(d Deps) *routes {
 	d.Signing.SenderRoutes(r.app)
 	d.Finalize.Routes(r.app)
 	d.Templates.Routes(r.app)
+	d.Orgs.Routes(r.app)
 	r.app.HandleFunc("/", apiNotFound)
 	r.root.Handle("/api/", d.Auth.RequireSession(r.app))
 

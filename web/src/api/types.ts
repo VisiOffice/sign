@@ -433,8 +433,8 @@ export interface DeclineSigningRequest {
 // ---------------------------------------------------------------------------
 
 // Profile, organisation and member management (PATCH /api/settings/profile,
-// PATCH /api/settings/organisation, GET/PATCH/DELETE /api/settings/members) are not served by
-// the server yet; the web app offers them in mock mode only (see apiFeatures in client.ts).
+// GET/PATCH /api/settings/organisation, POST /api/settings/organisation/transfer,
+// GET/PATCH/DELETE /api/settings/members).
 
 /** PATCH /api/settings/profile */
 export interface UpdateProfileRequest {

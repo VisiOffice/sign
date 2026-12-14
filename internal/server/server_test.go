@@ -28,6 +28,7 @@ import (
 	"github.com/VisiOffice/sign/internal/finalize"
 	"github.com/VisiOffice/sign/internal/jobs"
 	"github.com/VisiOffice/sign/internal/mail"
+	"github.com/VisiOffice/sign/internal/orgs"
 	"github.com/VisiOffice/sign/internal/signing"
 	"github.com/VisiOffice/sign/internal/store"
 	"github.com/VisiOffice/sign/internal/store/storetest"
@@ -134,7 +135,7 @@ func newAppOn(t *testing.T, db *store.DB) *app {
 	h, err := New(Deps{
 		Config: &cfg, DB: db, Queue: queue, Blobs: files, Logger: logger,
 		Auth: a, Envelopes: envelopes, APIKeys: apikey.New(db), Web: spa,
-		Signing: signer, Finalize: finisher, Templates: templates.New(db, envelopes),
+		Signing: signer, Finalize: finisher, Templates: templates.New(db, envelopes), Orgs: orgs.New(db),
 	})
 	if err != nil {
 		t.Fatal(err)

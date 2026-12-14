@@ -1274,6 +1274,12 @@ class MockStore {
     return { user: structuredClone(this.user) }
   }
 
+  async getOrganisation(): Promise<UpdateOrganisationResponse> {
+    await delay(60)
+    this.requireAuth()
+    return { organisation: structuredClone(this.organisation) }
+  }
+
   async updateOrganisation(req: UpdateOrganisationRequest): Promise<UpdateOrganisationResponse> {
     await delay(120)
     this.requireAuth()
