@@ -10,7 +10,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { FileText, LogOut, Settings } from 'lucide-react'
 import { api } from '@/api/client'
 import { useTheme } from '@/lib/theme'
-import { BrandMark, Button, Spinner, ThemeToggle } from '@/components/ui'
+import { BrandMark, Button, Card, Spinner, ThemeToggle } from '@/components/ui'
 
 export const Route = createFileRoute('/_app')({
   component: AppShell,
@@ -33,12 +33,11 @@ function AppShell() {
     }
   }, [meQuery.isError, navigate])
 
+  const brandColor = meQuery.data?.organisation?.brand_color
   useEffect(() => {
-    if (meQuery.data?.organisation.brand_color) {
-      setBrandColor(meQuery.data.organisation.brand_color)
-    }
+    if (brandColor) setBrandColor(brandColor)
     return () => setBrandColor(null)
-  }, [meQuery.data?.organisation.brand_color, setBrandColor])
+  }, [brandColor, setBrandColor])
 
   const logoutMutation = useMutation({
     mutationFn: () => api.logout(),
@@ -59,6 +58,30 @@ function AppShell() {
   if (!meQuery.data) return null
 
   const { user, organisation } = meQuery.data
+
+  if (!organisation) {
+    return (
+      <div className="min-h-dvh flex items-center justify-center p-6">
+        <Card className="max-w-md w-full p-8 space-y-4 text-center">
+          <BrandMark />
+          <h1 className="text-lg font-semibold">No organisation yet</h1>
+          <p className="text-sm text-[var(--text-secondary)]">
+            You are signed in as {user.email || user.name}, but you are not a member of any
+            organisation. Ask an administrator to invite you.
+          </p>
+          <Button
+            variant="secondary"
+            loading={logoutMutation.isPending}
+            onClick={() => logoutMutation.mutate()}
+          >
+            <LogOut className="h-4 w-4" />
+            Sign out
+          </Button>
+        </Card>
+      </div>
+    )
+  }
+
   const isEditorRoute = pathname.endsWith('/edit')
 
   if (isEditorRoute) {

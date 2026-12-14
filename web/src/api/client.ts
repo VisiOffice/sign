@@ -1,10 +1,13 @@
 import { mockStore } from './mock'
+import { createPasskey, getPasskey } from '@/lib/webauthn'
 import {
   ApiError,
   type AcceptConsentRequest,
   type ApiErrorPayload,
   type AuthOptionsResponse,
   type CompleteSigningRequest,
+  type CreateApiKeyRequest,
+  type CreateApiKeyResponse,
   type DeclineSigningRequest,
   type DocumentTab,
   type EmailLinkRequest,
@@ -12,12 +15,16 @@ import {
   type EnvelopeResponse,
   type ExchangeSignTokenRequest,
   type InviteMemberRequest,
+  type InviteMemberResponse,
+  type ListApiKeysResponse,
   type ListEnvelopesResponse,
+  type ListInvitesResponse,
   type ListMembersResponse,
   type MemberResponse,
   type MeResponse,
-  type PasskeyChallengeResponse,
-  type PasskeyFinishRequest,
+  type PasskeyCreationOptionsResponse,
+  type PasskeyRegisterFinishResponse,
+  type PasskeyRequestOptionsResponse,
   type RemindEnvelopeRequest,
   type RemindEnvelopeResponse,
   type SendEnvelopeRequest,
@@ -35,6 +42,21 @@ import {
 } from './types'
 
 export const isMockApi = import.meta.env.VITE_MOCK_API === '1'
+
+/**
+ * Features the web app has screens for but the server does not serve yet. They work against
+ * the mock API only; the screens hide or disable them otherwise.
+ */
+export const apiFeatures = {
+  /** POST /api/envelopes/:id/remind */
+  remind: isMockApi,
+  /** PATCH /api/settings/profile */
+  profileEdit: isMockApi,
+  /** PATCH /api/settings/organisation */
+  organisationEdit: isMockApi,
+  /** GET/PATCH/DELETE /api/settings/members */
+  members: isMockApi,
+}
 
 async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
@@ -99,28 +121,30 @@ export const api = {
     })
   },
 
-  beginPasskeyRegistration(): Promise<PasskeyChallengeResponse> {
-    if (isMockApi) return mockStore.beginPasskeyRegistration()
-    return requestJson('/api/auth/passkey/register/begin', { method: 'POST' })
-  },
-
-  finishPasskeyRegistration(req: PasskeyFinishRequest): Promise<{ ok: boolean }> {
-    if (isMockApi) return mockStore.finishPasskeyRegistration(req)
+  /** Creates a passkey on this device for the signed-in user. */
+  async registerPasskey(name?: string): Promise<PasskeyRegisterFinishResponse> {
+    if (isMockApi) return mockStore.registerPasskey(name)
+    const options = await requestJson<PasskeyCreationOptionsResponse>(
+      '/api/auth/passkey/register/begin',
+      { method: 'POST' },
+    )
+    const credential = await createPasskey(options.publicKey)
     return requestJson('/api/auth/passkey/register/finish', {
       method: 'POST',
-      body: JSON.stringify(req),
+      body: JSON.stringify({ credential, name }),
     })
   },
 
   async loginWithPasskey(): Promise<MeResponse> {
     if (isMockApi) return mockStore.loginWithPasskey()
-    const challenge = await requestJson<PasskeyChallengeResponse>(
+    const options = await requestJson<PasskeyRequestOptionsResponse>(
       '/api/auth/passkey/login/begin',
       { method: 'POST' },
     )
+    const credential = await getPasskey(options.publicKey)
     return requestJson('/api/auth/passkey/login/finish', {
       method: 'POST',
-      body: JSON.stringify({ challenge: challenge.challenge }),
+      body: JSON.stringify({ credential }),
     })
   },
 
@@ -217,12 +241,13 @@ export const api = {
   },
 
   // --- Signing Flow ---
+  // The server swaps /sign/<token> for a signer session cookie and redirects to /sign, so the
+  // real client never sees a token. Only the mock exchanges one.
   exchangeSignToken(req: ExchangeSignTokenRequest): Promise<SigningSessionResponse> {
     if (isMockApi) return mockStore.exchangeSignToken(req)
-    return requestJson('/api/sign/exchange', {
-      method: 'POST',
-      body: JSON.stringify(req),
-    })
+    return Promise.reject(
+      new ApiError(404, 'not_found', 'This signing link is invalid or has expired.'),
+    )
   },
 
   getSigningSession(): Promise<SigningSessionResponse> {
@@ -298,11 +323,44 @@ export const api = {
     return requestJson('/api/settings/members')
   },
 
-  inviteMember(req: InviteMemberRequest): Promise<MemberResponse> {
+  inviteMember(req: InviteMemberRequest): Promise<InviteMemberResponse> {
     if (isMockApi) return mockStore.inviteMember(req)
     return requestJson('/api/settings/members/invite', {
       method: 'POST',
       body: JSON.stringify(req),
+    })
+  },
+
+  listInvites(): Promise<ListInvitesResponse> {
+    if (isMockApi) return mockStore.listInvites()
+    return requestJson('/api/settings/invites')
+  },
+
+  revokeInvite(id: string): Promise<void> {
+    if (isMockApi) return mockStore.revokeInvite(id)
+    return requestJson(`/api/settings/invites/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    })
+  },
+
+  // --- API keys ---
+  listApiKeys(): Promise<ListApiKeysResponse> {
+    if (isMockApi) return mockStore.listApiKeys()
+    return requestJson('/api/api-keys')
+  },
+
+  createApiKey(req: CreateApiKeyRequest): Promise<CreateApiKeyResponse> {
+    if (isMockApi) return mockStore.createApiKey(req)
+    return requestJson('/api/api-keys', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    })
+  },
+
+  revokeApiKey(id: string): Promise<void> {
+    if (isMockApi) return mockStore.revokeApiKey(id)
+    return requestJson(`/api/api-keys/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     })
   },
 

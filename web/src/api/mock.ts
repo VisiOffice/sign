@@ -2,9 +2,12 @@ import { generateCertificatePdf, generateSamplePdf } from './samplePdf'
 import {
   ApiError,
   type AcceptConsentRequest,
+  type ApiKey,
   type AuditEvent,
   type AuthOptionsResponse,
   type CompleteSigningRequest,
+  type CreateApiKeyRequest,
+  type CreateApiKeyResponse,
   type DeclineSigningRequest,
   type DocumentTab,
   type EmailLinkRequest,
@@ -14,15 +17,18 @@ import {
   type EnvelopeResponse,
   type EnvelopeSummary,
   type ExchangeSignTokenRequest,
+  type Invite,
   type InviteMemberRequest,
+  type InviteMemberResponse,
+  type ListApiKeysResponse,
   type ListEnvelopesResponse,
+  type ListInvitesResponse,
   type ListMembersResponse,
   type Member,
   type MemberResponse,
   type MeResponse,
   type Organisation,
-  type PasskeyChallengeResponse,
-  type PasskeyFinishRequest,
+  type PasskeyRegisterFinishResponse,
   type RemindEnvelopeRequest,
   type RemindEnvelopeResponse,
   type SendEnvelopeRequest,
@@ -772,24 +778,18 @@ class MockStore {
     }
   }
 
-  async beginPasskeyRegistration(): Promise<PasskeyChallengeResponse> {
-    await delay(100)
-    return {
-      challenge: 'mock-challenge-register-01',
-      rp_id: window.location.hostname || 'localhost',
-      rp_name: 'VisiSign',
-      user_id: this.user.id,
-    }
-  }
-
-  async finishPasskeyRegistration(req: PasskeyFinishRequest): Promise<{ ok: boolean }> {
-    await delay(150)
-    if (!req.credential_id) {
-      throw new ApiError(400, 'invalid_credential', 'Missing passkey credential.')
-    }
+  async registerPasskey(name?: string): Promise<PasskeyRegisterFinishResponse> {
+    await delay(250)
+    this.requireAuth()
     this.user.has_passkey = true
-    this.authenticated = true
-    return { ok: true }
+    return {
+      ok: true,
+      passkey: {
+        id: randomId('pk'),
+        name: name?.trim() || 'Passkey',
+        created_at: new Date().toISOString(),
+      },
+    }
   }
 
   async loginWithPasskey(): Promise<MeResponse> {
@@ -1295,7 +1295,90 @@ class MockStore {
     return { members: structuredClone(this.members) }
   }
 
-  async inviteMember(req: InviteMemberRequest): Promise<MemberResponse> {
+  invites: Invite[] = [
+    {
+      id: 'inv_priya',
+      name: 'Priya Nair',
+      email: 'priya@northstar.studio',
+      role: 'member',
+      status: 'pending',
+      created_at: '2026-12-08T09:05:00Z',
+      expires_at: '2026-12-15T09:05:00Z',
+    },
+  ]
+
+  apiKeys: ApiKey[] = [
+    {
+      id: 'key_zapier',
+      name: 'Zapier',
+      prefix: 'vsk_live_000',
+      last4: '4f2a',
+      created_by: 'usr_claire',
+      created_at: '2026-11-20T12:00:00Z',
+      last_used_at: '2026-12-11T08:42:00Z',
+      revoked_at: null,
+      expires_at: null,
+    },
+  ]
+
+  async listInvites(): Promise<ListInvitesResponse> {
+    await delay(80)
+    this.requireAuth()
+    return { invites: structuredClone(this.invites) }
+  }
+
+  async revokeInvite(id: string): Promise<void> {
+    await delay(100)
+    this.requireAuth()
+    const invite = this.invites.find((i) => i.id === id)
+    if (!invite) throw new ApiError(404, 'not_found', 'No pending invite with that id.')
+    this.invites = this.invites.filter((i) => i.id !== id)
+    this.members = this.members.filter(
+      (m) => !(m.status === 'invited' && m.email.toLowerCase() === invite.email.toLowerCase()),
+    )
+  }
+
+  async listApiKeys(): Promise<ListApiKeysResponse> {
+    await delay(80)
+    this.requireAuth()
+    return { api_keys: structuredClone(this.apiKeys) }
+  }
+
+  async createApiKey(req: CreateApiKeyRequest): Promise<CreateApiKeyResponse> {
+    await delay(150)
+    this.requireAuth()
+    if (!req.name.trim()) {
+      throw new ApiError(400, 'invalid_name', 'A key name is required.')
+    }
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+    const random = Array.from(crypto.getRandomValues(new Uint8Array(43)))
+      .map((b) => alphabet[b % alphabet.length])
+      .join('')
+    const key = `${req.test ? 'vsk_test_' : 'vsk_live_'}${random}`
+    const apiKey: ApiKey = {
+      id: randomId('key'),
+      name: req.name.trim(),
+      prefix: key.slice(0, 12),
+      last4: key.slice(-4),
+      created_by: this.user.id,
+      created_at: new Date().toISOString(),
+      last_used_at: null,
+      revoked_at: null,
+      expires_at: req.expires_at ?? null,
+    }
+    this.apiKeys.unshift(apiKey)
+    return { api_key: structuredClone(apiKey), key }
+  }
+
+  async revokeApiKey(id: string): Promise<void> {
+    await delay(100)
+    this.requireAuth()
+    const key = this.apiKeys.find((k) => k.id === id)
+    if (!key) throw new ApiError(404, 'not_found', 'API key not found.')
+    key.revoked_at ??= new Date().toISOString()
+  }
+
+  async inviteMember(req: InviteMemberRequest): Promise<InviteMemberResponse> {
     await delay(150)
     this.requireAuth()
     if (!req.email.includes('@') || !req.name.trim()) {
@@ -1313,7 +1396,17 @@ class MockStore {
       joined_at: new Date().toISOString(),
     }
     this.members.push(member)
-    return { member: structuredClone(member) }
+    const now = new Date()
+    this.invites.push({
+      id: randomId('inv'),
+      name: member.name,
+      email: member.email,
+      role: req.role,
+      status: 'pending',
+      created_at: now.toISOString(),
+      expires_at: new Date(now.getTime() + 7 * 86400_000).toISOString(),
+    })
+    return { member: structuredClone(member), emailed: true }
   }
 
   async updateMember(id: string, req: UpdateMemberRequest): Promise<MemberResponse> {

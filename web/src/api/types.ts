@@ -45,7 +45,9 @@ export interface AuthOptionsResponse {
   oidc_providers: OidcProviderOption[]
 }
 
-export type MemberRole = 'admin' | 'member'
+/** Roles a member can be given; the organisation's creator is its 'owner'. */
+export type InviteRole = 'admin' | 'member'
+export type MemberRole = 'owner' | InviteRole
 
 export interface User {
   id: string
@@ -65,10 +67,10 @@ export interface Organisation {
   logo_data_url: string | null
 }
 
-/** GET /api/auth/me */
+/** GET /api/auth/me (also /api/me). organisation is null for a user who belongs to none. */
 export interface MeResponse {
   user: User
-  organisation: Organisation
+  organisation: Organisation | null
 }
 
 /** POST /api/auth/setup */
@@ -76,11 +78,18 @@ export interface SetupRequest {
   token?: string
   name: string
   email: string
+  /** Defaults to the admin's name. */
+  org_name?: string
 }
 
+/**
+ * With built-in accounts the admin is signed in and this is MeResponse. With OIDC only, user is
+ * null and next is where to sign in (the first OIDC sign-in with that email becomes the owner).
+ */
 export interface SetupResponse {
-  user: User
-  organisation: Organisation
+  user: User | null
+  organisation: Organisation | null
+  next?: string
 }
 
 /** POST /api/auth/email-link */
@@ -92,18 +101,66 @@ export interface EmailLinkResponse {
   sent: boolean
 }
 
-/** POST /api/auth/passkey/register/begin */
-export interface PasskeyChallengeResponse {
-  challenge: string
-  rp_id: string
-  rp_name: string
-  user_id?: string
+// Passkeys use the standard WebAuthn JSON encoding (binary values as base64url strings).
+
+export interface PublicKeyCredentialDescriptorJSON {
+  id: string
+  type: string
+  transports?: string[]
 }
 
+export interface PublicKeyCredentialCreationOptionsJSON {
+  rp: { id?: string; name: string }
+  user: { id: string; name: string; displayName: string }
+  challenge: string
+  pubKeyCredParams: Array<{ type: string; alg: number }>
+  timeout?: number
+  excludeCredentials?: PublicKeyCredentialDescriptorJSON[]
+  authenticatorSelection?: Record<string, unknown>
+  attestation?: string
+  hints?: string[]
+  extensions?: Record<string, unknown>
+}
+
+export interface PublicKeyCredentialRequestOptionsJSON {
+  challenge: string
+  timeout?: number
+  rpId?: string
+  allowCredentials?: PublicKeyCredentialDescriptorJSON[]
+  userVerification?: string
+  hints?: string[]
+  extensions?: Record<string, unknown>
+}
+
+/** POST /api/auth/passkey/register/begin: options for navigator.credentials.create. */
+export interface PasskeyCreationOptionsResponse {
+  publicKey: PublicKeyCredentialCreationOptionsJSON
+  mediation?: string
+}
+
+/** POST /api/auth/passkey/login/begin: options for navigator.credentials.get. */
+export interface PasskeyRequestOptionsResponse {
+  publicKey: PublicKeyCredentialRequestOptionsJSON
+  mediation?: string
+}
+
+/** The credential as PublicKeyCredential.toJSON() returns it. */
+export type PublicKeyCredentialJSON = Record<string, unknown>
+
 /** POST /api/auth/passkey/register/finish */
-export interface PasskeyFinishRequest {
-  credential_id: string
-  label?: string
+export interface PasskeyRegisterFinishRequest {
+  credential: PublicKeyCredentialJSON
+  name?: string
+}
+
+export interface PasskeyRegisterFinishResponse {
+  ok: boolean
+  passkey?: { id: string; name: string; created_at: string }
+}
+
+/** POST /api/auth/passkey/login/finish (answers MeResponse) */
+export interface PasskeyLoginFinishRequest {
+  credential: PublicKeyCredentialJSON
 }
 
 // ---------------------------------------------------------------------------
@@ -128,6 +185,8 @@ export interface Signer {
   id: string
   name: string
   email: string
+  /** Free text; "cc" marks a recipient who only receives copies. */
+  role?: string
   order: number
   is_me: boolean
   status: SignerStatus
@@ -163,6 +222,9 @@ export interface EnvelopeField {
   height: number
   required: boolean
   label: string
+  /** Placeholder role from a template or markdown token, before a signer is assigned. */
+  role?: string
+  validation_pattern?: string
   value: string | null
   signature_data_url?: string | null
 }
@@ -171,6 +233,7 @@ export interface AuditEvent {
   id: string
   envelope_id: string
   event_type: string
+  actor_kind?: string
   actor_name: string
   actor_email: string | null
   summary: string
@@ -213,6 +276,7 @@ export interface ListEnvelopesResponse {
     waiting: number
     completed: number
   }
+  next_cursor?: string | null
 }
 
 /** GET /api/envelopes/:id, POST /api/envelopes, PATCH /api/envelopes/:id */
@@ -223,6 +287,7 @@ export interface EnvelopeResponse {
 /** PATCH /api/envelopes/:id */
 export interface UpdateEnvelopeRequest {
   title?: string
+  message?: string
   signing_order?: SigningOrder
   signers?: Array<{
     id: string
@@ -230,6 +295,7 @@ export interface UpdateEnvelopeRequest {
     email: string
     order: number
     is_me: boolean
+    role?: string
   }>
   fields?: Array<{
     id: string
@@ -245,6 +311,27 @@ export interface UpdateEnvelopeRequest {
   }>
 }
 
+/** POST /api/documents (multipart "file", optional "title") */
+export interface UploadedDocument {
+  id: string
+  version_id: string
+  title: string
+  source_kind: 'pdf' | 'markdown'
+  sha256: string
+  page_count: number
+  page_sizes: Array<{ width: number; height: number }>
+}
+
+export interface UploadDocumentResponse {
+  document: UploadedDocument
+}
+
+/** POST /api/envelopes: JSON {document_id, title} or multipart like /api/documents */
+export interface CreateEnvelopeRequest {
+  document_id: string
+  title?: string
+}
+
 /** POST /api/envelopes/:id/send */
 export interface SendEnvelopeRequest {
   message: string
@@ -252,7 +339,7 @@ export interface SendEnvelopeRequest {
   expires_in_days: number
 }
 
-/** POST /api/envelopes/:id/remind */
+/** POST /api/envelopes/:id/remind (not served yet: mock only) */
 export interface RemindEnvelopeRequest {
   signer_id?: string
 }
@@ -302,12 +389,15 @@ export interface SigningSession {
   certificate_url: string | null
 }
 
-/** POST /api/sign/exchange */
+/**
+ * Mock only. The real server swaps the token in /sign/<token> for a signer session cookie and
+ * redirects to /sign; the browser never handles the token.
+ */
 export interface ExchangeSignTokenRequest {
   token: string
 }
 
-/** GET /api/sign/session, POST /api/sign/exchange, POST /api/sign/consent */
+/** GET /api/sign/session, POST /api/sign/consent */
 export interface SigningSessionResponse {
   session: SigningSession
 }
@@ -341,6 +431,10 @@ export interface DeclineSigningRequest {
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
+
+// Profile, organisation and member management (PATCH /api/settings/profile,
+// PATCH /api/settings/organisation, GET/PATCH/DELETE /api/settings/members) are not served by
+// the server yet; the web app offers them in mock mode only (see apiFeatures in client.ts).
 
 /** PATCH /api/settings/profile */
 export interface UpdateProfileRequest {
@@ -382,14 +476,70 @@ export interface ListMembersResponse {
 export interface InviteMemberRequest {
   name: string
   email: string
-  role: MemberRole
+  role: InviteRole
 }
 
 export interface MemberResponse {
   member: Member
 }
 
+export interface InviteMemberResponse extends MemberResponse {
+  /** False when mail is not configured: pass invite_url on yourself. */
+  emailed: boolean
+  invite_url?: string
+}
+
+export interface Invite {
+  id: string
+  name: string
+  email: string
+  role: InviteRole
+  status: 'pending' | 'expired'
+  created_at: string
+  expires_at: string
+}
+
+/** GET /api/settings/invites (DELETE /api/settings/invites/:id revokes one) */
+export interface ListInvitesResponse {
+  invites: Invite[]
+}
+
+// ---------------------------------------------------------------------------
+// API keys (owners and admins)
+// ---------------------------------------------------------------------------
+
+export interface ApiKey {
+  id: string
+  name: string
+  /** The first characters of the key, e.g. "vsk_live_ab12". */
+  prefix: string
+  last4: string
+  created_by: string
+  created_at: string
+  last_used_at: string | null
+  revoked_at: string | null
+  expires_at: string | null
+}
+
+/** GET /api/api-keys */
+export interface ListApiKeysResponse {
+  api_keys: ApiKey[]
+}
+
+/** POST /api/api-keys */
+export interface CreateApiKeyRequest {
+  name: string
+  expires_at?: string | null
+  test?: boolean
+}
+
+/** The secret key is returned once, here, and never again. */
+export interface CreateApiKeyResponse {
+  api_key: ApiKey
+  key: string
+}
+
 /** PATCH /api/settings/members/:id */
 export interface UpdateMemberRequest {
-  role: MemberRole
+  role: InviteRole
 }

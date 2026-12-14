@@ -1,9 +1,9 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { KeyRound, Mail, ShieldCheck, ArrowRight, CheckCircle2 } from 'lucide-react'
 import { api, isMockApi } from '@/api/client'
-import { ApiError } from '@/api/types'
+import { passkeysSupported } from '@/lib/webauthn'
 import {
   BrandMark,
   Button,
@@ -19,6 +19,24 @@ export const Route = createFileRoute('/signin')({
   component: SignInPage,
 })
 
+/** Messages for the ?error= codes the server redirects here with. */
+const SIGN_IN_ERRORS: Record<string, string> = {
+  link_invalid: 'That sign-in link is invalid, expired or already used. Request a new one.',
+  invite_invalid: 'That invitation is invalid, expired or already used. Ask for a new one.',
+  invite_other_account:
+    'That invitation is for a different email address. Sign out and open the link again.',
+  oidc_unavailable: 'Single sign-on is not available right now. Try again later.',
+  oidc_denied: 'Single sign-on was cancelled.',
+  oidc_email_not_allowed: 'Your email address is not allowed to sign in here.',
+  oidc_failed: 'Single sign-on failed. Try again.',
+  not_invited: 'You need an invitation before you can sign in. Ask an administrator.',
+  account_disabled: 'This account is disabled.',
+}
+
+function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback
+}
+
 function SignInPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -27,6 +45,16 @@ function SignInPage() {
   const [email, setEmail] = useState('')
   const [linkSentTo, setLinkSentTo] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+
+  // Show an error the server redirected here with, then drop it from the address bar.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const code = params.get('error')
+    if (code) {
+      setErrorMsg(SIGN_IN_ERRORS[code] ?? 'Sign-in failed. Try again.')
+      window.history.replaceState(null, '', window.location.pathname)
+    }
+  }, [])
 
   const optionsQuery = useQuery({
     queryKey: ['auth', 'options'],
@@ -41,7 +69,7 @@ function SignInPage() {
       void navigate({ to: '/documents', replace: true })
     },
     onError: (err) => {
-      setErrorMsg(err instanceof ApiError ? err.message : 'Passkey sign-in failed.')
+      setErrorMsg(errorMessage(err, 'Passkey sign-in failed.'))
     },
   })
 
@@ -52,7 +80,7 @@ function SignInPage() {
       setLinkSentTo(addr)
     },
     onError: (err) => {
-      setErrorMsg(err instanceof ApiError ? err.message : 'Unable to send sign-in link.')
+      setErrorMsg(errorMessage(err, 'Unable to send sign-in link.'))
     },
   })
 
@@ -66,7 +94,7 @@ function SignInPage() {
       }
     },
     onError: (err) => {
-      setErrorMsg(err instanceof ApiError ? err.message : 'SSO sign-in failed.')
+      setErrorMsg(errorMessage(err, 'SSO sign-in failed.'))
     },
   })
 
@@ -110,7 +138,14 @@ function SignInPage() {
 
           {options && (
             <div className="space-y-5">
-              {options.passkey_enabled && (
+              {options.setup_required && (
+                <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 text-xs text-[var(--text-secondary)]">
+                  This server has not been set up yet. Open the one-time setup link printed in
+                  the server log to create the first administrator.
+                </div>
+              )}
+
+              {options.passkey_enabled && passkeysSupported() && (
                 <Button
                   variant="primary"
                   size="lg"
@@ -152,9 +187,20 @@ function SignInPage() {
                 </div>
               )}
 
+              {!options.setup_required &&
+                !(options.passkey_enabled && passkeysSupported()) &&
+                options.oidc_providers.length === 0 &&
+                !options.email_link_enabled && (
+                  <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 text-xs text-[var(--text-secondary)]">
+                    No sign-in method is available in this browser. Ask your administrator for a
+                    one-time sign-in link (<code className="font-mono">visisign user reset</code>).
+                  </div>
+                )}
+
               {options.email_link_enabled && (
                 <>
-                  {(options.passkey_enabled || options.oidc_providers.length > 0) && (
+                  {((options.passkey_enabled && passkeysSupported()) ||
+                    options.oidc_providers.length > 0) && (
                     <div className="relative flex items-center">
                       <div className="flex-1 border-t border-[var(--border-default)]" />
                       <span className="px-3 text-xs text-[var(--text-muted)]">or</span>

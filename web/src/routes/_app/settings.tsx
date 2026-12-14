@@ -1,24 +1,18 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import {
-  Building2,
-  KeyRound,
-  Plus,
-  Trash2,
-  Upload,
-  User,
-  Users,
-} from 'lucide-react'
-import { api } from '@/api/client'
-import { ApiError, type MemberRole } from '@/api/types'
+import { Building2, KeyRound, Code2, Trash2, Upload, User, Users } from 'lucide-react'
+import { api, apiFeatures } from '@/api/client'
+import { ApiError, type InviteRole } from '@/api/types'
 import { formatDateShort } from '@/lib/format'
 import { useTheme } from '@/lib/theme'
+import { passkeysSupported } from '@/lib/webauthn'
+import { ApiKeysPanel } from '@/components/settings/ApiKeysPanel'
+import { InvitesPanel } from '@/components/settings/InvitesPanel'
 import {
   Badge,
   Button,
   Card,
-  Dialog,
   FieldLabel,
   Input,
   Select,
@@ -30,7 +24,7 @@ export const Route = createFileRoute('/_app/settings')({
   component: SettingsPage,
 })
 
-type SettingsTab = 'profile' | 'organisation' | 'members'
+type SettingsTab = 'profile' | 'organisation' | 'members' | 'api-keys'
 
 const COLOR_PRESETS = ['#1e40af', '#0f766e', '#4338ca', '#b45309', '#be123c', '#334155']
 
@@ -40,17 +34,22 @@ function SettingsPage() {
   const { setBrandColor } = useTheme()
 
   const [tab, setTab] = useState<SettingsTab>('profile')
-  const [inviteOpen, setInviteOpen] = useState(false)
 
   const meQuery = useQuery({
     queryKey: ['auth', 'me'],
     queryFn: () => api.getMe(),
   })
 
+  const optionsQuery = useQuery({
+    queryKey: ['auth', 'options'],
+    queryFn: () => api.getAuthOptions(),
+  })
+  const canAddPasskey = Boolean(optionsQuery.data?.passkey_enabled) && passkeysSupported()
+
   const membersQuery = useQuery({
     queryKey: ['settings', 'members'],
     queryFn: () => api.listMembers(),
-    enabled: tab === 'members',
+    enabled: tab === 'members' && apiFeatures.members,
   })
 
   // Profile form state
@@ -60,17 +59,16 @@ function SettingsPage() {
   const [orgColor, setOrgColor] = useState('#1e40af')
   const [orgLogo, setOrgLogo] = useState<string | null>(null)
   const logoInputRef = useRef<HTMLInputElement | null>(null)
-  // Invite member form state
-  const [inviteName, setInviteName] = useState('')
-  const [inviteEmail, setInviteEmail] = useState('')
-  const [inviteRole, setInviteRole] = useState<MemberRole>('member')
 
   useEffect(() => {
     if (!meQuery.data) return
     setProfileName(meQuery.data.user.name)
-    setOrgName(meQuery.data.organisation.name)
-    setOrgColor(meQuery.data.organisation.brand_color)
-    setOrgLogo(meQuery.data.organisation.logo_data_url)
+    const org = meQuery.data.organisation
+    if (org) {
+      setOrgName(org.name)
+      setOrgColor(org.brand_color || '#1e40af')
+      setOrgLogo(org.logo_data_url)
+    }
   }, [meQuery.data])
 
   const profileMutation = useMutation({
@@ -87,13 +85,13 @@ function SettingsPage() {
   })
 
   const passkeyMutation = useMutation({
-    mutationFn: async () => {
-      const challenge = await api.beginPasskeyRegistration()
-      return api.finishPasskeyRegistration({ credential_id: `cred_${challenge.challenge}` })
-    },
+    mutationFn: () => api.registerPasskey(),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] })
       notify('Passkey added to your account', 'success')
+    },
+    onError: (err) => {
+      notify(err instanceof Error ? err.message : 'Could not add the passkey.', 'error')
     },
   })
 
@@ -116,28 +114,8 @@ function SettingsPage() {
     },
   })
 
-  const inviteMutation = useMutation({
-    mutationFn: () =>
-      api.inviteMember({
-        name: inviteName,
-        email: inviteEmail,
-        role: inviteRole,
-      }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['settings', 'members'] })
-      setInviteOpen(false)
-      setInviteName('')
-      setInviteEmail('')
-      setInviteRole('member')
-      notify('Invitation sent', 'success')
-    },
-    onError: (err) => {
-      notify(err instanceof ApiError ? err.message : 'Could not invite member.', 'error')
-    },
-  })
-
   const updateMemberMutation = useMutation({
-    mutationFn: ({ id, role }: { id: string; role: MemberRole }) =>
+    mutationFn: ({ id, role }: { id: string; role: InviteRole }) =>
       api.updateMember(id, { role }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['settings', 'members'] })
@@ -177,6 +155,7 @@ function SettingsPage() {
   }
 
   const { user } = meQuery.data
+  const canManage = user.role === 'owner' || user.role === 'admin'
 
   const handleOrgSubmit = (e: FormEvent) => {
     e.preventDefault()
@@ -206,7 +185,7 @@ function SettingsPage() {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
         <p className="mt-0.5 text-sm text-[var(--text-secondary)]">
-          Manage your profile, organisation branding, and workspace members.
+          Manage your profile, organisation, members and API keys.
         </p>
       </div>
 
@@ -214,7 +193,9 @@ function SettingsPage() {
         <nav className="flex md:flex-col gap-1 overflow-x-auto">
           {tabBtn('profile', 'Profile', <User className="h-4 w-4" />)}
           {tabBtn('organisation', 'Organisation', <Building2 className="h-4 w-4" />)}
-          {tabBtn('members', 'Members', <Users className="h-4 w-4" />)}
+          {(canManage || apiFeatures.members) &&
+            tabBtn('members', 'Members', <Users className="h-4 w-4" />)}
+          {canManage && tabBtn('api-keys', 'API keys', <Code2 className="h-4 w-4" />)}
         </nav>
 
         <div className="md:col-span-3 space-y-6">
@@ -241,6 +222,7 @@ function SettingsPage() {
                       id="profile-name"
                       value={profileName}
                       onChange={(e) => setProfileName(e.target.value)}
+                      disabled={!apiFeatures.profileEdit}
                       required
                     />
                   </div>
@@ -256,13 +238,19 @@ function SettingsPage() {
                       {user.issuer} · {user.subject}
                     </p>
                   </div>
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    loading={profileMutation.isPending}
-                  >
-                    Save profile
-                  </Button>
+                  {apiFeatures.profileEdit ? (
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      loading={profileMutation.isPending}
+                    >
+                      Save profile
+                    </Button>
+                  ) : (
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Changing your name is not available yet.
+                    </p>
+                  )}
                 </form>
               </Card>
 
@@ -278,14 +266,22 @@ function SettingsPage() {
                     Sign in securely without passwords using your device biometrics or a security key.
                   </p>
                 </div>
-                <Button
-                  variant="secondary"
-                  loading={passkeyMutation.isPending}
-                  onClick={() => passkeyMutation.mutate()}
-                >
-                  <KeyRound className="h-4 w-4" />
-                  Add passkey
-                </Button>
+                {canAddPasskey ? (
+                  <Button
+                    variant="secondary"
+                    loading={passkeyMutation.isPending}
+                    onClick={() => passkeyMutation.mutate()}
+                  >
+                    <KeyRound className="h-4 w-4" />
+                    Add passkey
+                  </Button>
+                ) : (
+                  <p className="text-xs text-[var(--text-muted)] sm:max-w-[12rem] sm:text-right">
+                    {optionsQuery.data && !optionsQuery.data.passkey_enabled
+                      ? 'Passkeys are not enabled on this server.'
+                      : 'This browser does not support passkeys.'}
+                  </p>
+                )}
               </Card>
             </>
           )}
@@ -299,6 +295,17 @@ function SettingsPage() {
                 </p>
               </div>
 
+              {!apiFeatures.organisationEdit ? (
+                <div className="space-y-3 max-w-lg">
+                  <div>
+                    <FieldLabel htmlFor="org-name-ro">Organisation name</FieldLabel>
+                    <Input id="org-name-ro" value={orgName} disabled />
+                  </div>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Renaming the organisation and branding are not available yet.
+                  </p>
+                </div>
+              ) : (
               <form onSubmit={handleOrgSubmit} className="space-y-5 max-w-lg">
                 <div>
                   <FieldLabel htmlFor="org-name">Organisation name</FieldLabel>
@@ -403,141 +410,96 @@ function SettingsPage() {
                   Save organisation
                 </Button>
               </form>
+              )}
             </Card>
           )}
 
           {tab === 'members' && (
-            <Card className="overflow-hidden">
-              <div className="flex items-center justify-between gap-4 border-b border-[var(--border-default)] px-5 py-4">
-                <div>
-                  <h2 className="text-base font-semibold">Members</h2>
-                  <p className="text-xs text-[var(--text-muted)]">
-                    People who can upload documents and send envelopes.
-                  </p>
-                </div>
-                <Button variant="primary" size="sm" onClick={() => setInviteOpen(true)}>
-                  <Plus className="h-4 w-4" />
-                  Invite member
-                </Button>
-              </div>
+            <>
+              {apiFeatures.members && (
+                <Card className="overflow-hidden">
+                  <div className="border-b border-[var(--border-default)] px-5 py-4">
+                    <h2 className="text-base font-semibold">Members</h2>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      People who can upload documents and send envelopes.
+                    </p>
+                  </div>
 
-              {membersQuery.isLoading ? (
-                <Spinner label="Loading members…" />
-              ) : (
-                <ul className="divide-y divide-[var(--border-default)]">
-                  {(membersQuery.data?.members ?? []).map((member) => {
-                    const isSelf = member.id === user.id
-                    return (
-                      <li
-                        key={member.id}
-                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-3.5"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm font-medium truncate">
-                              {member.name}
-                            </span>
-                            {isSelf && <Badge tone="brand">You</Badge>}
-                            {member.status === 'invited' && (
-                              <Badge tone="warning">Invited</Badge>
-                            )}
-                          </div>
-                          <p className="text-xs text-[var(--text-muted)] truncate">
-                            {member.email} · Joined {formatDateShort(member.joined_at)}
-                          </p>
-                        </div>
+                  {membersQuery.isLoading ? (
+                    <Spinner label="Loading members…" />
+                  ) : (
+                    <ul className="divide-y divide-[var(--border-default)]">
+                      {(membersQuery.data?.members ?? []).map((member) => {
+                        const isSelf = member.id === user.id
+                        return (
+                          <li
+                            key={member.id}
+                            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-3.5"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="text-sm font-medium truncate">
+                                  {member.name}
+                                </span>
+                                {isSelf && <Badge tone="brand">You</Badge>}
+                                {member.status === 'invited' && (
+                                  <Badge tone="warning">Invited</Badge>
+                                )}
+                              </div>
+                              <p className="text-xs text-[var(--text-muted)] truncate">
+                                {member.email} · Joined {formatDateShort(member.joined_at)}
+                              </p>
+                            </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
-                          <Select
-                            aria-label={`Role for ${member.name}`}
-                            value={member.role}
-                            disabled={isSelf || updateMemberMutation.isPending}
-                            onChange={(e) =>
-                              updateMemberMutation.mutate({
-                                id: member.id,
-                                role: e.target.value as MemberRole,
-                              })
-                            }
-                            className="w-28 h-8 text-xs"
-                          >
-                            <option value="admin">Admin</option>
-                            <option value="member">Member</option>
-                          </Select>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={isSelf || removeMemberMutation.isPending}
-                            onClick={() => removeMemberMutation.mutate(member.id)}
-                            aria-label={`Remove ${member.name}`}
-                          >
-                            <Trash2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                          </Button>
-                        </div>
-                      </li>
-                    )
-                  })}
-                </ul>
+                            <div className="flex items-center gap-2 shrink-0">
+                              {member.role === 'owner' ? (
+                                <Badge>Owner</Badge>
+                              ) : (
+                                <Select
+                                  aria-label={`Role for ${member.name}`}
+                                  value={member.role}
+                                  disabled={isSelf || !canManage || updateMemberMutation.isPending}
+                                  onChange={(e) =>
+                                    updateMemberMutation.mutate({
+                                      id: member.id,
+                                      role: e.target.value as InviteRole,
+                                    })
+                                  }
+                                  className="w-28 h-8 text-xs"
+                                >
+                                  <option value="admin">Admin</option>
+                                  <option value="member">Member</option>
+                                </Select>
+                              )}
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={
+                                  isSelf ||
+                                  !canManage ||
+                                  member.role === 'owner' ||
+                                  removeMemberMutation.isPending
+                                }
+                                onClick={() => removeMemberMutation.mutate(member.id)}
+                                aria-label={`Remove ${member.name}`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                              </Button>
+                            </div>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  )}
+                </Card>
               )}
-            </Card>
+              {canManage && <InvitesPanel />}
+            </>
           )}
+
+          {tab === 'api-keys' && canManage && <ApiKeysPanel />}
         </div>
       </div>
-
-      <Dialog
-        open={inviteOpen}
-        onClose={() => setInviteOpen(false)}
-        title="Invite member"
-        description="They will receive an email link to set up their VisiSign account."
-      >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            inviteMutation.mutate()
-          }}
-          className="space-y-4"
-        >
-          <div>
-            <FieldLabel htmlFor="invite-name">Full name</FieldLabel>
-            <Input
-              id="invite-name"
-              required
-              placeholder="Alex Rivera"
-              value={inviteName}
-              onChange={(e) => setInviteName(e.target.value)}
-            />
-          </div>
-          <div>
-            <FieldLabel htmlFor="invite-email">Email address</FieldLabel>
-            <Input
-              id="invite-email"
-              type="email"
-              required
-              placeholder="alex@company.com"
-              value={inviteEmail}
-              onChange={(e) => setInviteEmail(e.target.value)}
-            />
-          </div>
-          <div>
-            <FieldLabel htmlFor="invite-role">Role</FieldLabel>
-            <Select
-              id="invite-role"
-              value={inviteRole}
-              onChange={(e) => setInviteRole(e.target.value as MemberRole)}
-            >
-              <option value="member">Member</option>
-              <option value="admin">Admin</option>
-            </Select>
-          </div>
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-default)]">
-            <Button variant="secondary" onClick={() => setInviteOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" loading={inviteMutation.isPending}>
-              Send invite
-            </Button>
-          </div>
-        </form>
-      </Dialog>
     </div>
   )
 }

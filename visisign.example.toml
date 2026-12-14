@@ -11,6 +11,11 @@ log_level = "info"
 # SQLite by default; Postgres: "postgres://user:pass@host/db"
 database_url = "sqlite:///data/visisign.db"
 
+[server]
+# Reverse proxies (CIDRs or IPs) whose X-Forwarded-For header is trusted for the client IP.
+# Leave empty when VisiSign is reached directly. See docs/self-hosting.md.
+# trusted_proxies = ["10.0.0.0/8"]
+
 [storage]
 # "disk", "s3" or "drive"
 backend = "disk"
@@ -35,6 +40,8 @@ builtin = true
 # allowed_domains = ["example.com"]
 
 [mail]
+# Without smtp_host, emails are only logged (recipient and subject) and emailed sign-in links
+# are off. Amazon SES: smtp_host = "email-smtp.<region>.amazonaws.com" with SES SMTP credentials.
 # from = "VisiSign <sign@example.com>"
 # smtp_host = ""
 # smtp_port = 587

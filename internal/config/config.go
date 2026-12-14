@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/netip"
 	"net/url"
 	"reflect"
 	"slices"
@@ -59,12 +60,20 @@ type Config struct {
 	// LogLevel is debug, info, warn or error.
 	LogLevel string `toml:"log_level"`
 
+	Server  Server  `toml:"server"`
 	Storage Storage `toml:"storage"`
 	Auth    Auth    `toml:"auth"`
 	Mail    Mail    `toml:"mail"`
 	Session Session `toml:"session"`
 	Seal    Seal    `toml:"seal"`
 	Jobs    Jobs    `toml:"jobs"`
+}
+
+// Server configures the HTTP server.
+type Server struct {
+	// TrustedProxies lists the reverse proxies (CIDRs or single IPs) whose X-Forwarded-For
+	// header is believed. Empty: the client IP is the connection's address.
+	TrustedProxies []string `toml:"trusted_proxies"`
 }
 
 // Storage selects and configures the file storage backend.
@@ -406,6 +415,14 @@ func (c *Config) Validate() error {
 			}
 		default:
 			bad("seal.level must be B-B, B-T, B-LT or B-LTA")
+		}
+	}
+
+	for _, p := range c.Server.TrustedProxies {
+		if _, err := netip.ParsePrefix(p); err != nil {
+			if _, err := netip.ParseAddr(p); err != nil {
+				bad("server.trusted_proxies: %q is not a CIDR or IP address", p)
+			}
 		}
 	}
 

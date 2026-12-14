@@ -2,16 +2,21 @@ import { useEffect, useState } from 'react'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { AlertCircle } from 'lucide-react'
-import { api } from '@/api/client'
+import { api, isMockApi } from '@/api/client'
 import { ApiError, type SigningSessionResponse } from '@/api/types'
 import { BrandMark, Card, Spinner } from '@/components/ui'
 
+/**
+ * /sign/<token>. On the real server this page is never rendered for a valid link: the server
+ * swaps the token for a signer session cookie and redirects to /sign before the app loads. If
+ * the app does render here, the link was not accepted; the token is dropped from the address
+ * bar and never sent anywhere. Only the mock API (VITE_MOCK_API=1) exchanges it in the browser.
+ */
 export const Route = createFileRoute('/sign/$token')({
-  component: SignTokenExchangePage,
+  component: SignTokenPage,
 })
 
-// Deduplicate token exchange across React StrictMode double-mounts so the
-// one-time token is POSTed strictly once.
+// Deduplicate the mock exchange across React StrictMode double-mounts.
 const inflightExchanges = new Map<string, Promise<SigningSessionResponse>>()
 
 function exchangeOnce(token: string): Promise<SigningSessionResponse> {
@@ -24,15 +29,20 @@ function exchangeOnce(token: string): Promise<SigningSessionResponse> {
   return promise
 }
 
-function SignTokenExchangePage() {
+const INVALID_LINK = 'This signing link is invalid or has expired.'
+
+function SignTokenPage() {
   const { token } = Route.useParams()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(isMockApi ? null : INVALID_LINK)
 
   useEffect(() => {
+    if (!isMockApi) {
+      window.history.replaceState(null, '', '/sign')
+      return
+    }
     let cancelled = false
-    // Immediately scrub token from visible URL if still present on error/success
     exchangeOnce(token)
       .then((res) => {
         if (cancelled) return
@@ -42,13 +52,8 @@ function SignTokenExchangePage() {
       .catch((err: unknown) => {
         if (cancelled) return
         window.history.replaceState(null, '', '/sign')
-        setError(
-          err instanceof ApiError
-            ? err.message
-            : 'This signing link is invalid or has expired.',
-        )
+        setError(err instanceof ApiError ? err.message : INVALID_LINK)
       })
-
     return () => {
       cancelled = true
     }

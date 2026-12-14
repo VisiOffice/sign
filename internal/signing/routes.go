@@ -13,24 +13,18 @@ import (
 	"github.com/VisiOffice/sign/internal/store"
 )
 
-// Routes installs both the public signer routes and the sender routes.
-// The latter require the app's actor middleware.
+// Routes installs both the public signer routes and the sender routes on one mux (tests).
+// The server mounts them separately: PublicRoutes outside the session middleware,
+// SenderRoutes behind it.
 func (s *Service) Routes(mux *http.ServeMux) {
+	s.PublicRoutes(mux)
+	s.SenderRoutes(mux)
+}
+
+// PublicRoutes are reached by signers with a link or a signer session, never a user session.
+func (s *Service) PublicRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /sign/{token}", s.exchange)
-	handle := func(pattern string, h http.HandlerFunc) {
-		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("Referrer-Policy", "no-referrer")
-			if r.Method != http.MethodGet && r.Method != http.MethodHead {
-				origin := r.Header.Get("Origin")
-				if origin != s.origin && !(origin == "" && r.Header.Get("Sec-Fetch-Site") == "same-origin") {
-					httpx.Error(w, 403, "csrf", "Cross-site request refused.")
-					return
-				}
-			}
-			h(w, r)
-		})
-	}
+	handle := s.guard(mux)
 	handle("GET /api/sign/session", s.getSession)
 	handle("GET /api/sign/document", s.document)
 	handle("POST /api/sign/consent", s.consent)
@@ -38,6 +32,11 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	handle("POST /api/sign/email-code", s.emailCode)
 	handle("POST /api/sign/complete", s.complete)
 	handle("POST /api/sign/decline", s.decline)
+}
+
+// SenderRoutes need the app's session middleware: they read the caller with actor.From.
+func (s *Service) SenderRoutes(mux *http.ServeMux) {
+	handle := s.guard(mux)
 	handle("PATCH /api/envelopes/{id}/signing-settings", s.settings)
 	handle("POST /api/envelopes/{id}/remind", s.senderLink)
 	handle("POST /api/envelopes/{id}/signers/{signer_id}/link", s.senderLink)
@@ -328,4 +327,22 @@ func (s *Service) settings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, 200, req)
+}
+
+// guard adds no-store, no-referrer and the CSRF origin check to every route.
+func (s *Service) guard(mux *http.ServeMux) func(string, http.HandlerFunc) {
+	return func(pattern string, h http.HandlerFunc) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				origin := r.Header.Get("Origin")
+				if origin != s.origin && !(origin == "" && r.Header.Get("Sec-Fetch-Site") == "same-origin") {
+					httpx.Error(w, 403, "csrf", "Cross-site request refused.")
+					return
+				}
+			}
+			h(w, r)
+		})
+	}
 }

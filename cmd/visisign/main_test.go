@@ -147,7 +147,7 @@ func TestServeStartsAndStops(t *testing.T) {
 	if strings.Contains(out, "topsecret-value") {
 		t.Fatal("secret leaked into logs")
 	}
-	for _, want := range []string{`"msg":"listening"`, `"msg":"stopped"`, `"job queue started"`} {
+	for _, want := range []string{`"msg":"listening"`, `"msg":"stopped"`, `"job queue started"`, `first-run setup`, `mail.purge`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("logs missing %s:\n%s", want, out)
 		}

@@ -14,7 +14,7 @@ import {
   PenLine,
   Shield,
 } from 'lucide-react'
-import { api, isMockApi } from '@/api/client'
+import { api, apiFeatures, isMockApi } from '@/api/client'
 import { ApiError } from '@/api/types'
 import { downloadPdfBytes, formatDateTime } from '@/lib/format'
 import { PdfDocumentViewer } from '@/components/pdf/PdfDocumentViewer'
@@ -163,14 +163,16 @@ function DocumentDetailPage() {
 
             {env.status === 'waiting' && (
               <>
-                <Button
-                  variant="secondary"
-                  loading={remindMutation.isPending}
-                  onClick={() => remindMutation.mutate(undefined)}
-                >
-                  <Bell className="h-4 w-4" />
-                  Remind
-                </Button>
+                {apiFeatures.remind && (
+                  <Button
+                    variant="secondary"
+                    loading={remindMutation.isPending}
+                    onClick={() => remindMutation.mutate(undefined)}
+                  >
+                    <Bell className="h-4 w-4" />
+                    Remind
+                  </Button>
+                )}
                 <Button variant="danger" onClick={() => setVoidOpen(true)}>
                   <Ban className="h-4 w-4" />
                   Void
@@ -301,7 +303,7 @@ function DocumentDetailPage() {
                   )}
 
                   <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                    {env.status === 'waiting' && signer.status === 'waiting' && (
+                    {apiFeatures.remind && env.status === 'waiting' && signer.status === 'waiting' && (
                       <Button
                         size="sm"
                         variant="ghost"

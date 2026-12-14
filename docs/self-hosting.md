@@ -1,0 +1,250 @@
+# Self-hosting VisiSign
+
+VisiSign is one binary. It serves the web app, the API and the signing pages, runs its own
+background jobs, and keeps its data in SQLite (default) or Postgres plus a file store (a
+directory, or an S3-compatible bucket). There is nothing else to run.
+
+## 1. Run it
+
+### Binary
+
+```sh
+cd web && pnpm install && pnpm build && cd ..   # the web app is embedded at build time
+go build -o visisign ./cmd/visisign
+./visisign serve                                # http://localhost:8080, health at /up
+```
+
+With no settings file, VisiSign uses `./data/visisign.db` (SQLite) and `./data/files` (disk
+storage) relative to the working directory, listens on `:8080` and expects to be reached at
+`http://localhost:8080`.
+
+Other commands: `visisign migrate` (apply migrations and exit), `visisign user create|reset|list`
+(manage built-in accounts, see below), `visisign version`.
+
+### Docker
+
+The image is built `FROM scratch`: one static binary and the CA certificates. Build the web app
+first, because the image embeds `web/dist`:
+
+```sh
+(cd web && pnpm install && pnpm build)
+docker build -t visisign --build-arg VERSION=$(git describe --tags --always) .
+docker run -d --name visisign -p 8080:8080 \
+  -v visisign-data:/data \
+  -e VISISIGN_BASE_URL=https://sign.example.com \
+  -e VISISIGN_DATABASE_URL=sqlite:///data/visisign.db \
+  -e VISISIGN_STORAGE_PATH=/data/files \
+  visisign
+```
+
+The container runs as an unprivileged user (65532) and keeps everything under the `/data`
+volume. Mount a settings file with `-v ./visisign.toml:/visisign.toml:ro` (the working directory
+is `/`), or pass `--config` after the image name: `visisign serve --config /etc/visisign.toml`.
+
+### Behind a reverse proxy
+
+Put VisiSign behind a TLS-terminating proxy (Caddy, nginx, Traefik, a load balancer) and set
+`base_url` to the public `https://` address. VisiSign needs a host name, not an IP address, for
+passkeys, and https everywhere except `http://localhost`.
+
+By default the client IP (used in rate limits, sessions and the audit trail) is the proxy's
+address. To use the `X-Forwarded-For` header your proxy sets, list the proxy's addresses:
+
+```toml
+[server]
+trusted_proxies = ["10.0.0.0/8", "fd00::/8"]   # CIDRs or single IPs
+```
+
+Only requests that arrive from those addresses have the header read, right to left, skipping
+your own proxies. Never list addresses the public can reach directly.
+
+Every response carries `X-Content-Type-Options`, `X-Frame-Options: DENY`, a
+`Content-Security-Policy` and a `Referrer-Policy` (`no-referrer` on signing and sign-in pages).
+Your proxy does not need to add them. Request bodies are capped (2 MiB, or 32 MiB for document
+uploads); if your proxy has a lower limit, raise it to at least 32 MiB.
+
+## 2. Settings
+
+Settings come from built-in defaults, then a TOML file, then environment variables. The file is
+`./visisign.toml`, or the path in `--config` or `VISISIGN_CONFIG` (which must then exist). Copy
+[`visisign.example.toml`](../visisign.example.toml) to start.
+
+Every key is also an environment variable: `VISISIGN_` plus the key in upper case with dots as
+underscores. `storage.backend` is `VISISIGN_STORAGE_BACKEND`; `auth.oidc.client_secret` is
+`VISISIGN_AUTH_OIDC_CLIENT_SECRET`. Lists are comma separated. The environment wins over the file,
+which is the easy way to keep secrets out of it.
+
+VisiSign checks every setting at startup and refuses to start, listing all the problems, if any
+is wrong. Secrets are never logged: the startup line prints every setting with them redacted.
+
+## 3. First run: the setup link
+
+On a fresh install (no users yet) VisiSign logs a one-time setup link:
+
+```
+level=INFO msg="first-run setup: open this link to create the first admin account (valid 24h, single use)" url=https://sign.example.com/setup?token=…
+```
+
+Open it, enter your name, email and organisation name, and you are signed in as the owner. You
+are then offered to add a passkey; do, so you can sign in again later. The link works once,
+expires after 24 hours, and a new one is logged at each restart until setup is done.
+
+This is the only time VisiSign writes a token to its log: on a fresh install nobody can sign in
+yet, and whoever reads the server log is the operator.
+
+Afterwards, owners and admins invite people from **Settings → Members**. With mail configured
+the invitation is emailed; without, the invite link is shown for you to pass on.
+
+Locked out? On the server:
+
+```sh
+visisign user list
+visisign user reset --email you@example.com   # revokes sessions and passkeys, prints a sign-in link
+visisign user create --email new@example.com --name "New Admin" --org "Example Ltd"
+```
+
+## 4. Mail (SMTP)
+
+Without `mail.smtp_host` VisiSign does not send email: each message is logged (recipient and
+subject only, never the body or its links), emailed sign-in links are turned off, and invite
+links are shown to the admin instead. Signing requests need mail, so configure it before you
+send documents to anyone.
+
+Every email goes through an outbox in the database and is delivered by the job queue, with
+retries. Bodies of sent mail are deleted after 30 days; a daily job does this.
+
+```toml
+[mail]
+from = "VisiSign <sign@example.com>"
+smtp_host = "smtp.example.com"
+smtp_port = 587          # STARTTLS; 465 for implicit TLS
+smtp_user = "visisign"
+# smtp_password: set VISISIGN_MAIL_SMTP_PASSWORD instead of writing it here
+```
+
+TLS is required for every host except localhost.
+
+### Amazon SES
+
+Verify the sending domain (or address) in SES, create SMTP credentials (SES → SMTP settings →
+Create SMTP credentials; these are not your IAM access keys), then:
+
+```toml
+[mail]
+from = "VisiSign <sign@example.com>"   # a verified identity
+smtp_host = "email-smtp.us-east-1.amazonaws.com"   # your SES region
+smtp_port = 587
+smtp_user = "AKIA…"                    # the SMTP user name
+```
+
+```sh
+export VISISIGN_MAIL_SMTP_PASSWORD='…'   # the SMTP password
+```
+
+A new SES account is in the sandbox and only delivers to verified addresses; request production
+access before sending to signers. Set up SPF, DKIM and DMARC for the sending domain.
+
+## 5. File storage
+
+Documents, signed PDFs and certificates are stored with their SHA-256, which is checked on every
+read. Finished files are write-once.
+
+### Disk (default)
+
+```toml
+[storage]
+backend = "disk"
+path = "/data/files"
+```
+
+### S3-compatible (AWS S3, Cloudflare R2, Backblaze B2, MinIO)
+
+```toml
+[storage]
+backend = "s3"
+bucket = "visisign"
+region = "us-east-1"
+# endpoint = "https://<account>.r2.cloudflarestorage.com"   # leave unset for AWS
+# path_style = true                                         # MinIO and most self-hosted S3
+lock_mode = "governance"     # or "compliance"
+lock_retention = "87600h"    # 10 years
+```
+
+```sh
+export VISISIGN_STORAGE_ACCESS_KEY_ID='…'
+export VISISIGN_STORAGE_SECRET_ACCESS_KEY='…'
+```
+
+If the bucket has Object Lock enabled (it must be turned on when the bucket is created),
+finished files get a retention period and the bucket itself refuses to change or delete them.
+Without it VisiSign warns at startup: files are then write-once only through VisiSign.
+
+## 6. Database
+
+SQLite is the default and suits most installs: `database_url = "sqlite:///data/visisign.db"`
+(three slashes for an absolute path). It runs one job worker.
+
+For larger installs or several instances behind a load balancer, use Postgres:
+
+```sh
+export VISISIGN_DATABASE_URL='postgres://visisign:…@db.internal:5432/visisign?sslmode=require'
+```
+
+`jobs.workers` sets the number of concurrent job workers per instance on Postgres.
+
+## 7. Single sign-on (OIDC)
+
+Any OpenID Connect provider works (Keycloak, Authentik, Google Workspace, Microsoft Entra ID,
+Okta, Visi Accounts…). Register VisiSign as a confidential client with the redirect URI
+`<base_url>/auth/oidc/callback`, then:
+
+```toml
+[auth]
+builtin = true              # keep built-in accounts too, or false for SSO only
+
+[auth.oidc]
+issuer = "https://id.example.com/realms/main"
+client_id = "visisign"
+# client_secret: set VISISIGN_AUTH_OIDC_CLIENT_SECRET
+allowed_domains = ["example.com"]   # optional
+new_users = "invite"                # or "open": anyone the provider admits gets their own organisation
+name = "Example SSO"                # the sign-in button's label
+```
+
+VisiSign uses the code flow with PKCE, a nonce and state, and checks the ID token against the
+provider's keys. Users are identified by the provider's issuer and subject, never by email alone.
+With `new_users = "invite"`, someone the provider admits for the first time gets in only with a
+pending invite to the same verified email.
+
+With `builtin = false`, the setup link creates the organisation and an owner invite for the email
+you enter; the first SSO sign-in with that verified email becomes the owner.
+
+## 8. Backups
+
+Back up two things, together:
+
+1. **The database.** SQLite: copy it while the server runs with
+   `sqlite3 /data/visisign.db ".backup '/backup/visisign.db'"` (a plain file copy of a running
+   database can be torn; copy `visisign.db`, `-wal` and `-shm` only when stopped). Postgres:
+   `pg_dump`.
+2. **The files.** Disk: copy `storage.path` (for example with `rsync` or restic). S3: enable
+   bucket versioning or replication, or sync the bucket elsewhere.
+
+Take the database backup first and the files second: every file the database refers to is then
+in the file backup. Restore both from the same backup run. Keep backups as private as the
+documents: they hold every signed document and the audit trail.
+
+## 9. Upgrades
+
+Replace the binary (or pull the new image) and restart. Database migrations are applied
+automatically at startup, in order, each in a transaction; `visisign migrate` applies them
+without starting the server. Back up before upgrading: migrations only go forward, so going back
+to an older version means restoring the backup taken before the upgrade.
+
+On shutdown (SIGTERM or Ctrl-C) VisiSign stops taking requests and lets running requests and jobs
+finish for up to 30 seconds. Jobs interrupted by a crash are picked up again after restart.
+
+## Health
+
+`GET /up` answers `{"status":"ok","version":"…"}` with status 200 once the server is serving.
+Use it for container and load-balancer health checks.

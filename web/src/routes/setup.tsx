@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, KeyRound, UserCheck } from 'lucide-react'
-import { api } from '@/api/client'
-import { ApiError } from '@/api/types'
+import { api, isMockApi } from '@/api/client'
+import { passkeysSupported } from '@/lib/webauthn'
 import {
   BrandMark,
   Button,
@@ -27,8 +27,16 @@ function SetupPage() {
   const [step, setStep] = useState<'admin' | 'passkey'>('admin')
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
+  const [orgName, setOrgName] = useState('')
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [passkeyDone, setPasskeyDone] = useState(false)
+  const [hasToken, setHasToken] = useState(true)
+
+  const optionsQuery = useQuery({
+    queryKey: ['auth', 'options'],
+    queryFn: () => api.getAuthOptions(),
+  })
+  const canAddPasskey = Boolean(optionsQuery.data?.passkey_enabled) && passkeysSupported()
 
   // Capture any one-time setup token from query string and strip it from browser history
   useEffect(() => {
@@ -37,6 +45,8 @@ function SetupPage() {
     if (token) {
       setupTokenRef.current = token
       window.history.replaceState(null, '', window.location.pathname)
+    } else if (!isMockApi) {
+      setHasToken(false)
     }
   }, [])
 
@@ -46,31 +56,38 @@ function SetupPage() {
         token: setupTokenRef.current,
         name: name.trim(),
         email: email.trim(),
+        org_name: orgName.trim() || undefined,
       }),
     onSuccess: (res) => {
-      queryClient.setQueryData(['auth', 'me'], res)
+      setupTokenRef.current = undefined
+      void queryClient.invalidateQueries({ queryKey: ['auth', 'options'] })
+      if (!res.user) {
+        // OIDC-only install: the owner signs in with the provider next.
+        window.location.assign(res.next ?? '/signin')
+        return
+      }
+      queryClient.setQueryData(['auth', 'me'], { user: res.user, organisation: res.organisation })
       setErrorMsg(null)
-      setStep('passkey')
+      if (canAddPasskey) {
+        setStep('passkey')
+      } else {
+        void navigate({ to: '/documents', replace: true })
+      }
     },
     onError: (err) => {
-      setErrorMsg(err instanceof ApiError ? err.message : 'Unable to create admin account.')
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to create admin account.')
     },
   })
 
   const registerPasskeyMutation = useMutation({
-    mutationFn: async () => {
-      const challenge = await api.beginPasskeyRegistration()
-      return api.finishPasskeyRegistration({
-        credential_id: `cred_${challenge.challenge}`,
-        label: 'Primary passkey',
-      })
-    },
+    mutationFn: () => api.registerPasskey('Primary passkey'),
     onSuccess: () => {
       setPasskeyDone(true)
+      void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] })
       notify('Passkey registered', 'success')
     },
     onError: (err) => {
-      setErrorMsg(err instanceof ApiError ? err.message : 'Passkey registration failed.')
+      setErrorMsg(err instanceof Error ? err.message : 'Passkey registration failed.')
     },
   })
 
@@ -117,6 +134,13 @@ function SetupPage() {
             </span>
           </div>
 
+          {!hasToken && step === 'admin' && (
+            <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 text-xs text-[var(--text-secondary)]">
+              Open the one-time setup link printed in the server log (it contains a token) to
+              create the first administrator.
+            </div>
+          )}
+
           {errorMsg && (
             <div className="rounded-lg border border-[var(--danger)]/30 bg-[var(--danger-soft)] p-3 text-xs text-[var(--danger-text)]">
               {errorMsg}
@@ -156,6 +180,17 @@ function SetupPage() {
                   placeholder="claire@company.com"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
+                />
+              </div>
+
+              <div>
+                <FieldLabel htmlFor="setup-org">Organisation name (optional)</FieldLabel>
+                <Input
+                  id="setup-org"
+                  autoComplete="organization"
+                  placeholder="Northstar Studio"
+                  value={orgName}
+                  onChange={(e) => setOrgName(e.target.value)}
                 />
               </div>
 

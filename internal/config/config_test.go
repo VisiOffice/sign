@@ -165,6 +165,7 @@ func TestValidate(t *testing.T) {
 		{"smtp without from", func(c *Config) { c.Mail.SMTPHost = "smtp.example.com" }, "mail.from"},
 		{"zero workers", func(c *Config) { c.Jobs.Workers = 0 }, "jobs.workers"},
 		{"log level", func(c *Config) { c.LogLevel = "loud" }, "log_level"},
+		{"trusted proxy", func(c *Config) { c.Server.TrustedProxies = []string{"10.0.0.0/8", "proxy.local"} }, "server.trusted_proxies"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
