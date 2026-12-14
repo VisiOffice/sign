@@ -4,13 +4,10 @@ import (
 	"bytes"
 	"compress/zlib"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"math"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -761,39 +758,4 @@ func mustRender(t *testing.T, md string, opts Options) *Result {
 		t.Fatalf("Render: %v", err)
 	}
 	return res
-}
-
-func TestEmbeddedFontsAreGenuineOFL(t *testing.T) {
-	oflBytes, err := os.ReadFile(filepath.Join("fonts", "OFL.txt"))
-	if err != nil {
-		t.Fatalf("missing fonts/OFL.txt: %v", err)
-	}
-	ofl := string(oflBytes)
-	if !strings.Contains(ofl, "SIL OPEN FONT LICENSE Version 1.1") {
-		t.Error("fonts/OFL.txt missing SIL OPEN FONT LICENSE Version 1.1 header")
-	}
-	if !strings.Contains(ofl, "The Noto Project Authors") {
-		t.Error("fonts/OFL.txt missing Noto Project Authors copyright")
-	}
-
-	fonts := map[string][]byte{
-		"NotoSans-Regular":     notoSansRegular,
-		"NotoSans-Bold":        notoSansBold,
-		"NotoSans-Italic":      notoSansItalic,
-		"NotoSans-BoldItalic":  notoSansBoldItalic,
-		"NotoSerif-Regular":    notoSerifRegular,
-		"NotoSerif-Bold":       notoSerifBold,
-		"NotoSerif-Italic":     notoSerifItalic,
-		"NotoSerif-BoldItalic": notoSerifBoldItalic,
-		"NotoSansMono-Regular": notoMonoRegular,
-	}
-	for name, data := range fonts {
-		if len(data) < 100_000 {
-			t.Errorf("embedded font %s suspiciously small (%d bytes)", name, len(data))
-		}
-		// TrueType sfnt version must be 0x00010000.
-		if len(data) < 4 || binary.BigEndian.Uint32(data[:4]) != 0x00010000 {
-			t.Errorf("embedded font %s does not have a valid TrueType header", name)
-		}
-	}
 }

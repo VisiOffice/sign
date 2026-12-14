@@ -3,7 +3,6 @@ package pdfsign
 import (
 	"bytes"
 	"crypto/sha256"
-	_ "embed"
 	"encoding/binary"
 	"fmt"
 	"math"
@@ -11,6 +10,7 @@ import (
 	"sync"
 	"unicode/utf16"
 
+	"github.com/VisiOffice/sign/internal/fonts"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/types"
 	"golang.org/x/text/language"
 	"seehuhn.de/go/sfnt"
@@ -18,8 +18,7 @@ import (
 	"seehuhn.de/go/sfnt/parser"
 )
 
-//go:embed fonts/NotoSans-Regular.ttf
-var noto []byte
+var noto = fonts.SansRegular()
 
 var readFont = sync.OnceValues(func() (*sfnt.Font, error) {
 	return sfnt.Read(bytes.NewReader(noto), parser.NewBudget(int64(len(noto))))

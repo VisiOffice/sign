@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/VisiOffice/sign/internal/fonts"
 	"github.com/go-pdf/fpdf"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
@@ -75,7 +76,7 @@ func Render(src []byte, opts Options) (*Result, error) {
 	pdf.AddUTF8FontFromBytes(fontKeyBody, "B", fs.bold)
 	pdf.AddUTF8FontFromBytes(fontKeyBody, "I", fs.italic)
 	pdf.AddUTF8FontFromBytes(fontKeyBody, "BI", fs.boldItalic)
-	pdf.AddUTF8FontFromBytes(fontKeyMono, "", notoMonoRegular)
+	pdf.AddUTF8FontFromBytes(fontKeyMono, "", fonts.MonoRegular())
 	if err := pdf.Error(); err != nil {
 		return nil, fmt.Errorf("loading embedded fonts: %w", err)
 	}
