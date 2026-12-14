@@ -265,7 +265,48 @@ func (s *Service) MarkViewed(ctx context.Context, id, signer string) error {
 }
 
 func digest(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
-func markSigned(ctx context.Context, tx *store.Tx, e Envelope, signer, consent string, who audit.Actor) error {
+
+// fieldDigest hashes fields in their stored signing order (page, y, x, id).
+func fieldDigest(fields []Field) (string, error) {
+	data, err := json.Marshal(fields)
+	if err != nil {
+		return "", err
+	}
+	return digest(data), nil
+}
+
+// MatchFieldDigest verifies the exact ordered JSON recorded when these fields were signed.
+func MatchFieldDigest(fields []Field, want string) (bool, error) {
+	actual, err := fieldDigest(fields)
+	if err != nil || actual == want {
+		return actual == want, err
+	}
+	// Signatures predating migration 0009 have no default_value member in
+	// their JSON. Its stored value and the later mapping key must both be empty.
+	type legacyField struct {
+		Field
+		DefaultValue string `json:"default_value,omitempty"`
+	}
+	legacy := make([]legacyField, len(fields))
+	for i, f := range fields {
+		if f.DefaultValue != "" || f.MappingKey != "" {
+			return false, nil
+		}
+		legacy[i].Field = f
+	}
+	data, err := json.Marshal(legacy)
+	if err != nil {
+		return false, err
+	}
+	return digest(data) == want, nil
+}
+
+// EvidenceFields returns the same ordered rows used to record the signature digest.
+func EvidenceFields(ctx context.Context, tx *store.Tx, id string) ([]Field, error) {
+	return readFields(ctx, tx, id, "")
+}
+
+func markSigned(ctx context.Context, tx *store.Tx, e Envelope, signer, consent string, who audit.Actor, authorize func() error) error {
 	if strings.TrimSpace(consent) == "" {
 		return ValidationError("consent text is required")
 	}
@@ -285,18 +326,24 @@ func markSigned(ctx context.Context, tx *store.Tx, e Envelope, signer, consent s
 	if !hasSignature {
 		return ValidationError("a signature is required")
 	}
-	data, err := json.Marshal(fields)
+	fieldSHA, err := fieldDigest(fields)
 	if err != nil {
 		return err
 	}
+	if authorize != nil {
+		if err := authorize(); err != nil {
+			return err
+		}
+	}
 	now := store.Now()
-	if _, err = tx.ExecContext(ctx, "UPDATE signers SET status='signed',signed_at=?,consent_text=? WHERE id=?", now, consent, signer); err != nil {
+	// Session signatures retain their earlier acceptance via the signing_finish trigger.
+	if _, err = tx.ExecContext(ctx, "UPDATE signers SET status='signed',signed_at=?,consent_text=?,consented_at=? WHERE id=?", now, consent, now, signer); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE envelopes SET updated_at=? WHERE id=?", now, e.ID); err != nil {
 		return err
 	}
-	meta := map[string]any{"signer_id": signer, "consent_sha256": digest([]byte(consent)), "fields_sha256": digest(data), "document_sha256": e.SHA}
+	meta := map[string]any{"signer_id": signer, "consent_sha256": digest([]byte(consent)), "fields_sha256": fieldSHA, "document_sha256": e.SHA}
 	if who.Kind == audit.ActorSender {
 		meta["actor_kind"] = "user"
 	}
@@ -313,14 +360,27 @@ func markSigned(ctx context.Context, tx *store.Tx, e Envelope, signer, consent s
 // Pass final submissions here to save and sign them atomically. An omitted value keeps its
 // previously saved contents. A later finalize worker owns the transition to completed.
 func (s *Service) MarkSigned(ctx context.Context, id, signer, consent string, values ...Submission) error {
-	return s.withSigner(ctx, id, signer, func(tx *store.Tx, e Envelope) error {
-		if len(values) > 0 {
-			if err := fill(ctx, tx, id, signer, values); err != nil {
-				return err
-			}
-		}
-		return markSigned(ctx, tx, e, signer, consent, audit.Actor{Kind: audit.ActorSigner, ID: signer})
+	return s.db.InTx(ctx, func(tx *store.Tx) error {
+		return MarkSignedInTx(ctx, tx, id, signer, consent, values, nil)
 	})
+}
+
+// MarkSignedInTx validates the fields, calls authorize to record session evidence in tx,
+// and signs. An error rolls back all three operations in the caller's transaction.
+func MarkSignedInTx(ctx context.Context, tx *store.Tx, id, signer, consent string, values []Submission, authorize func() error) error {
+	e, err := readEnvelope(ctx, tx, id, "", true)
+	if err != nil {
+		return err
+	}
+	if err := checkTurn(ctx, tx, e, signer, false); err != nil {
+		return err
+	}
+	if len(values) > 0 {
+		if err := fill(ctx, tx, id, signer, values); err != nil {
+			return err
+		}
+	}
+	return markSigned(ctx, tx, e, signer, consent, audit.Actor{Kind: audit.ActorSigner, ID: signer}, authorize)
 }
 
 // Decline closes the envelope and records who declined and why.
@@ -387,5 +447,5 @@ func selfSign(ctx context.Context, tx *store.Tx, a actor.Actor, e Envelope, valu
 	if err := fill(ctx, tx, e.ID, id, values); err != nil {
 		return err
 	}
-	return markSigned(ctx, tx, e, id, consent, caller(a))
+	return markSigned(ctx, tx, e, id, consent, caller(a), nil)
 }

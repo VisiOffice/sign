@@ -23,7 +23,7 @@ const (
 
 // Replacing the generation revokes even sessions already exchanged from the old link.
 // The mail outbox holds a delivery reference. Only its transport mints the bearer.
-func (s *Service) issue(ctx context.Context, tx *store.Tx, e envelopeState, p recipient, kind issueKind, req evidence) (string, time.Time, error) {
+func (s *Service) issue(ctx context.Context, tx *store.Tx, e envelopeState, p recipient, kind issueKind, who audit.Actor, req evidence) (string, time.Time, error) {
 	now := s.now()
 	exp := now.Add(14 * 24 * time.Hour)
 	if e.expires != nil && e.expires.Before(exp) {
@@ -70,7 +70,8 @@ func (s *Service) issue(ctx context.Context, tx *store.Tx, e envelopeState, p re
 			return "", exp, err
 		}
 	}
-	err := s.record(ctx, tx, e.id, p.id, audit.ActionSignerReminded, req, map[string]any{"operation": "link_issued", "purpose": string(kind)})
+	_, err := audit.Append(ctx, audit.InTx(tx), e.id, audit.Event{Actor: who, Action: audit.ActionSignerReminded, IP: req.ip, UserAgent: req.agent, OccurredAt: s.now(),
+		Metadata: map[string]any{"operation": "link_issued", "purpose": string(kind), "signer_id": p.id}})
 	return link, exp, err
 }
 

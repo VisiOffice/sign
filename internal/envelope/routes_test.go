@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime/multipart"
 	"net/http"
@@ -445,4 +446,16 @@ func TestCreateIsOneTransaction(t *testing.T) {
 			t.Fatalf("create and send: %v %+v", err, e)
 		}
 	})
+}
+
+func TestRepairSlotWaitHonorsCancellation(t *testing.T) {
+	for range cap(repairSlots) {
+		repairSlots <- struct{}{}
+		defer func() { <-repairSlots }()
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := repairUpload(ctx, []byte("%PDF-1.4")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiting for a repair slot: %v", err)
+	}
 }

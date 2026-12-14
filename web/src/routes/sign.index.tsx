@@ -79,6 +79,9 @@ function SigningPage() {
   const sessionQuery = useQuery({
     queryKey: ['sign', 'session'],
     queryFn: () => api.getSigningSession(),
+    staleTime: Infinity, // Keep this tab bound to the identity it opened.
+    refetchOnReconnect: false,
+    refetchOnWindowFocus: false,
   })
 
   const session = sessionQuery.data?.session ?? null
@@ -113,8 +116,8 @@ function SigningPage() {
   }, [session?.organisation_brand_color, setBrandColor])
 
   const pdfQuery = useQuery({
-    queryKey: ['sign', 'document', session?.envelope_id],
-    queryFn: () => api.getSigningDocumentPdf(),
+    queryKey: ['sign', 'document', session?.envelope_id, session?.signer.id],
+    queryFn: () => api.getSigningDocumentPdf(session!),
     enabled: Boolean(isVerified && session?.consented_at),
   })
 
@@ -196,7 +199,7 @@ function SigningPage() {
 
   // Mutations
   const verifyCodeMutation = useMutation({
-    mutationFn: () => api.verifyAccessCode({ code: accessCode }),
+    mutationFn: () => api.verifyAccessCode(session!, { code: accessCode }),
     onSuccess: (res) => {
       queryClient.setQueryData(['sign', 'session'], res)
       setAccessError(null)
@@ -219,7 +222,7 @@ function SigningPage() {
   })
 
   const requestEmailCodeMutation = useMutation({
-    mutationFn: () => api.requestEmailCode(),
+    mutationFn: () => api.requestEmailCode(session!),
     onSuccess: () => {
       setEmailCodeSent(true)
       setShowEmailCodeInput(true)
@@ -243,7 +246,7 @@ function SigningPage() {
   })
 
   const verifyEmailCodeMutation = useMutation({
-    mutationFn: () => api.verifyEmailCode({ code: emailCode.trim() }),
+    mutationFn: () => api.verifyEmailCode(session!, { code: emailCode.trim() }),
     onSuccess: (res) => {
       queryClient.setQueryData(['sign', 'session'], res)
       setEmailCodeError(null)
@@ -274,7 +277,7 @@ function SigningPage() {
   })
 
   const consentMutation = useMutation({
-    mutationFn: () => api.acceptConsent({ accepted: true }),
+    mutationFn: () => api.acceptConsent(session!, { accepted: true }),
     onSuccess: (res) => {
       queryClient.setQueryData(['sign', 'session'], res)
     },
@@ -290,7 +293,7 @@ function SigningPage() {
         value: values[f.id]?.value ?? '',
         signature_data_url: values[f.id]?.signatureDataUrl ?? null,
       }))
-      return api.completeSigning({ fields: submissions })
+      return api.completeSigning(session!, { fields: submissions })
     },
     onSuccess: (res) => {
       queryClient.setQueryData(['sign', 'session'], res)
@@ -302,7 +305,7 @@ function SigningPage() {
   })
 
   const declineMutation = useMutation({
-    mutationFn: (reason: string) => api.declineSigning({ reason }),
+    mutationFn: (reason: string) => api.declineSigning(session!, { reason }),
     onSuccess: (res) => {
       queryClient.setQueryData(['sign', 'session'], res)
       setDeclineOpen(false)

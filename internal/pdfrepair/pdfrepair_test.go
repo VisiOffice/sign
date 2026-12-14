@@ -454,3 +454,24 @@ func FuzzRepair(f *testing.F) {
 		}
 	})
 }
+
+func TestManyRevisionRepairBudget(t *testing.T) {
+	pdf := buildRichPDF(richFixtureOpts{pages: 1})
+	// Model a long editing history on a benign generated document needing xref repair.
+	for range 40 {
+		pdf = append(pdf, []byte("\n%%EOF\n")...)
+	}
+	pdf = append(pdf, []byte("trailing data")...)
+	out, _, err := pdfrepair.Repair(pdf)
+	if err == nil || !strings.Contains(err.Error(), "budget exhausted") || out != nil {
+		t.Fatalf("over-budget repair returned %d bytes, err=%v", len(out), err)
+	}
+}
+
+func TestCancelledRepair(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := pdfrepair.RepairContext(ctx, buildRichPDF(richFixtureOpts{pages: 1})); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}

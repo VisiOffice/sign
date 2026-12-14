@@ -19,6 +19,7 @@ import (
 	"github.com/VisiOffice/sign/internal/jobs"
 	"github.com/VisiOffice/sign/internal/mail"
 	"github.com/VisiOffice/sign/internal/pdfsign"
+	"github.com/VisiOffice/sign/internal/pdfsign/seal"
 	"github.com/VisiOffice/sign/internal/store"
 )
 
@@ -62,11 +63,13 @@ func (s *Service) handle(ctx context.Context, job jobs.Job) error {
 			_, err = tx.ExecContext(ctx, "DELETE FROM finalize_pending WHERE envelope_id=?", p.EnvelopeID)
 			return err
 		}
-		var ready bool
+		var ready, currentCertificate bool
 		var sealedLevel sql.NullString
 		err = tx.QueryRowContext(ctx, `SELECT
 			EXISTS (SELECT 1 FROM envelopes_ready_to_finalize WHERE id=?),
-			(SELECT seal_level FROM finalize_pending WHERE envelope_id=?)`, p.EnvelopeID, p.EnvelopeID).Scan(&ready, &sealedLevel)
+			(SELECT seal_level FROM finalize_pending WHERE envelope_id=?),
+			EXISTS (SELECT 1 FROM finalize_pending WHERE envelope_id=? AND certificate_head =
+				(SELECT event_hash FROM audit_events WHERE envelope_id=? ORDER BY seq DESC LIMIT 1))`, p.EnvelopeID, p.EnvelopeID, p.EnvelopeID, p.EnvelopeID).Scan(&ready, &sealedLevel, &currentCertificate)
 		if err != nil {
 			return err
 		}
@@ -75,7 +78,10 @@ func (s *Service) handle(ctx context.Context, job jobs.Job) error {
 		}
 		publish = true
 		sealOff := s.seal.Cert == "" && s.seal.Key == ""
-		if sealedLevel.Valid && (sealOff || s.seal.Level != "" && sealedLevel.String == s.seal.Level) {
+		if !currentCertificate && sealedLevel.String != "" && sealOff {
+			return errors.New("seal configuration required to finish staged certificate")
+		}
+		if currentCertificate && sealedLevel.Valid && (sealOff || s.seal.Level != "" && sealedLevel.String == s.seal.Level) {
 			return nil
 		}
 		return s.prepare(ctx, tx, p.EnvelopeID)
@@ -143,37 +149,23 @@ func (s *Service) prepare(ctx context.Context, tx *store.Tx, id string) error {
 	if len(report.Skipped) != 0 {
 		return errors.New("stamping omitted a filled field")
 	}
+	var opts seal.Options
 	var expiry sql.NullTime
 	level := ""
 	if s.seal.Cert != "" || s.seal.Key != "" {
 		level = s.seal.Level
-		signed, expiry.Time, err = sealDocument(ctx, signed, s.seal)
+		opts, err = sealOptions(s.seal)
+		if err != nil {
+			return err
+		}
+		signed, expiry.Time, err = sealDocument(ctx, signed, opts)
 		if err != nil {
 			return err
 		}
 		expiry.Valid = !expiry.Time.IsZero()
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO finalize_pending (envelope_id,signed_pdf,signed_sha256,seal_level,prepared_at,tsa_expires_at) VALUES (?,?,?,?,?,?)
-		ON CONFLICT (envelope_id) DO UPDATE SET signed_pdf=excluded.signed_pdf,signed_sha256=excluded.signed_sha256,
-		seal_level=excluded.seal_level,prepared_at=excluded.prepared_at,tsa_expires_at=excluded.tsa_expires_at`, id, signed, digest(signed), level, store.Now(), expiry)
-	return err
-}
-
-func (s *Service) publish(ctx context.Context, tx *store.Tx, id string) error {
-	var signed []byte
-	var sha string
-	var level string
-	var expiry sql.NullTime
-	var prepared time.Time
-	err := tx.QueryRowContext(ctx, "SELECT signed_pdf,signed_sha256,prepared_at,seal_level,tsa_expires_at FROM finalize_pending WHERE envelope_id=?", id).Scan(&signed, &sha, &prepared, &level, &expiry)
-	if err != nil {
-		return err
-	}
-	if digest(signed) != sha {
-		return blob.ErrIntegrity
-	}
-
-	data, org, err := certificateData(ctx, tx, id, sha, prepared)
+	prepared, signedSHA := store.Now(), digest(signed)
+	data, _, err := certificateData(ctx, tx, id, signedSHA, prepared)
 	if err != nil {
 		return err
 	}
@@ -181,12 +173,45 @@ func (s *Service) publish(ctx context.Context, tx *store.Tx, id string) error {
 	if err != nil {
 		return fmt.Errorf("generating certificate: %w", err)
 	}
+	if opts.Signer != nil {
+		cert, _, err = sealDocument(ctx, cert, opts)
+		if err != nil {
+			return fmt.Errorf("sealing completion certificate: %w", err)
+		}
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO finalize_pending (envelope_id,signed_pdf,signed_sha256,seal_level,prepared_at,tsa_expires_at,certificate_pdf,certificate_sha256,certificate_head) VALUES (?,?,?,?,?,?,?,?,?)
+		ON CONFLICT (envelope_id) DO UPDATE SET signed_pdf=excluded.signed_pdf,signed_sha256=excluded.signed_sha256,
+		seal_level=excluded.seal_level,prepared_at=excluded.prepared_at,tsa_expires_at=excluded.tsa_expires_at,
+		certificate_pdf=excluded.certificate_pdf,certificate_sha256=excluded.certificate_sha256,certificate_head=excluded.certificate_head`, id, signed, signedSHA, level, prepared, expiry, cert, digest(cert), data.AuditChainHead)
+	return err
+}
 
+func (s *Service) publish(ctx context.Context, tx *store.Tx, id string) error {
+	var signed, cert []byte
+	var sha, certSHA, certHead string
+	var level string
+	var expiry sql.NullTime
+	var prepared time.Time
+	err := tx.QueryRowContext(ctx, "SELECT signed_pdf,signed_sha256,prepared_at,seal_level,tsa_expires_at,certificate_pdf,certificate_sha256,certificate_head FROM finalize_pending WHERE envelope_id=?", id).Scan(&signed, &sha, &prepared, &level, &expiry, &cert, &certSHA, &certHead)
+	if err != nil {
+		return err
+	}
+	if digest(signed) != sha || digest(cert) != certSHA {
+		return blob.ErrIntegrity
+	}
+
+	data, org, err := certificateData(ctx, tx, id, sha, prepared)
+	if err != nil {
+		return err
+	}
+	if certHead != data.AuditChainHead {
+		return errors.New("certificate audit head changed before publication")
+	}
 	signedFile, err := s.storeFile(ctx, tx, org, id, "signed.pdf", signed, sha, data.CompletedAt)
 	if err != nil {
 		return err
 	}
-	certFile, err := s.storeFile(ctx, tx, org, id, "certificate.pdf", cert, digest(cert), data.CompletedAt)
+	certFile, err := s.storeFile(ctx, tx, org, id, "certificate.pdf", cert, certSHA, data.CompletedAt)
 	if err != nil {
 		return err
 	}

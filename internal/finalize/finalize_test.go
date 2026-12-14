@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/VisiOffice/sign/internal/actor"
 	"github.com/VisiOffice/sign/internal/audit"
@@ -453,5 +454,49 @@ func TestCertificateDescribesUploadRepair(t *testing.T) {
 				t.Errorf("certificate missing %q", want)
 			}
 		}
+	})
+}
+
+func TestFieldDigestMismatch(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		f := newFixture(t, db, config.Default())
+		f.sign(0)
+		f.sign(1)
+		_, err := db.ExecContext(t.Context(), "UPDATE fields SET value='Changed' WHERE envelope_id=? AND type='text'", f.id)
+		requireOK(t, err)
+		if err := f.service.handle(t.Context(), f.job()); err == nil || !strings.Contains(err.Error(), "field digest") {
+			t.Fatalf("expected field digest error, got %v", err)
+		}
+		q := jobs.New(db, jobs.Options{PollInterval: 10 * time.Millisecond})
+		requireOK(t, f.service.Register(q))
+		requireOK(t, q.Start(t.Context()))
+		t.Cleanup(func() { requireOK(t, q.Stop(context.Background())) })
+		st := awaitJob(t, db, f.job().ID, func(st jobs.Status) bool { return st.DeadAt != nil })
+		if st.Attempts != 1 || !strings.Contains(st.LastError, "field digest") {
+			t.Fatalf("expected permanent integrity failure, got %+v", st)
+		}
+		count(t, db, "SELECT count(*) FROM finished_files", 0)
+	})
+}
+
+func TestCertificateUsesCommittedConsentTime(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		f := newFixture(t, db, config.Default())
+		f.sign(0)
+		f.sign(1)
+		ctx := t.Context()
+		sid := strings.TrimPrefix(f.signers[0].ID, "sig_")
+		accepted := store.Now().Add(-time.Minute).Truncate(time.Microsecond)
+		_, err := db.ExecContext(ctx, "UPDATE signers SET consented_at=? WHERE id=?", accepted, sid)
+		requireOK(t, err)
+		_, err = audit.Append(ctx, audit.NewSQLStore(db), f.id, audit.Event{Action: audit.ActionSignerConsent, Actor: audit.Actor{Kind: audit.ActorSigner, ID: sid}, Metadata: map[string]any{"consent_sha256": digest([]byte("Different session"))}})
+		requireOK(t, err)
+		requireOK(t, db.InTx(ctx, func(tx *store.Tx) error {
+			data, _, err := certificateData(ctx, tx, f.id, digest(f.original), store.Now())
+			if err == nil && !data.Signers[0].ConsentAt.Equal(accepted) {
+				t.Errorf("certificate consent time %v, want %v", data.Signers[0].ConsentAt, accepted)
+			}
+			return err
+		}))
 	})
 }

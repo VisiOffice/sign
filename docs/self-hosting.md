@@ -158,7 +158,8 @@ access before sending to signers. Set up SPF, DKIM and DMARC for the sending dom
 ## 5. File storage
 
 Documents, signed PDFs and certificates are stored with their SHA-256, which is checked on every
-read. Finished files are write-once.
+read. Finished files are write-once. With sealing enabled, the signed PDF and its completion
+certificate each receive a PAdES seal at the configured level.
 
 ### Disk (default)
 
@@ -196,7 +197,7 @@ stops startup before VisiSign serves `/up`.
 | `storage.lock` | Required bucket setup and startup behavior |
 | --- | --- |
 | `object-lock` | Enable S3 Object Lock on the bucket. Grant VisiSign permission to read the lock configuration and set object retention. Startup requires an enabled response from `GetObjectLockConfiguration`. When locking a file, VisiSign applies `lock_mode` and `lock_retention` with `PutObjectRetention`. |
-| `bucket-rules` | Configure retention in Cloudflare R2. Startup tests the rule with a canary. Cloudflare enforces the rule on matching uploads. |
+| `bucket-rules` | Configure retention in Cloudflare R2. Startup tests retention under each required prefix. Cloudflare enforces the rule on matching uploads. |
 | `none` | Explicitly opt out of provider retention checks and per-object retention. VisiSign still uses write-once keys, checks file hashes on read, and refuses application-level deletes of locked files. |
 
 **Cloudflare R2.** Set `lock = "bucket-rules"`. In the bucket's **Settings → Bucket lock rules**,
@@ -207,11 +208,12 @@ R2 supports ordinary `PutObject` uploads. Its S3 compatibility table marks
 `GetObjectLockConfiguration` and the `PutObject` Object Lock headers as unsupported and omits
 `PutObjectRetention` from the supported operations. [R2 S3 API compatibility](https://developers.cloudflare.com/r2/api/s3/api/)
 
-On startup VisiSign writes one byte to `finished/_lock-canary/probe`. If the write succeeds, it
+On startup VisiSign writes one byte to `_lock-canary/probe` under each of `finished/`,
+`documents/`, and `imports/`. For each successful write, it
 attempts to delete that key. On later starts the same write tests overwrite protection and keeps
-the storage cost at one byte. Only R2's HTTP 409 `ObjectLockedByBucketPolicy` confirms protection.
+the storage cost at one byte per prefix. Only R2's HTTP 409 `ObjectLockedByBucketPolicy` confirms protection.
 A successful deletion, generic permission denial, or other inconclusive result stops startup.
-The check establishes enforcement on that key at startup. Verify prefix coverage and retention
+The check establishes enforcement on those three keys at startup. Verify prefix coverage and retention
 duration in Cloudflare, including after rule changes. [R2 bucket locks](https://developers.cloudflare.com/r2/buckets/bucket-locks/)
 
 ### Copies in the sender’s VisiOffice Drive

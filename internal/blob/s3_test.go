@@ -204,6 +204,7 @@ func TestS3StartupProtection(t *testing.T) {
 		{"canary deleted", "bucket-rules", []reply{put(200, ""), del(204, "")}, "allowed deletion"},
 		{"rule blocks delete", "bucket-rules", []reply{put(200, ""), del(409, locked)}, ""},
 		{"rule blocks overwrite on restart", "bucket-rules", []reply{put(409, locked)}, ""},
+		{"missing originals rule", "bucket-rules", []reply{put(409, locked), {"PUT", "/files/documents/_lock-canary/probe", 200, ""}, {"DELETE", "/files/documents/_lock-canary/probe", 204, ""}}, "allowed deletion"},
 		{"write unauthorized", "bucket-rules", []reply{put(403, "AccessDenied")}, "writing canary"},
 		{"delete unauthorized", "bucket-rules", []reply{put(200, ""), del(403, "AccessDenied")}, "deleting canary"},
 		{"unrelated conflict", "bucket-rules", []reply{put(200, ""), del(409, "OperationAborted")}, "OperationAborted"},
@@ -213,6 +214,12 @@ func TestS3StartupProtection(t *testing.T) {
 			checkFile := tc.mode == "bucket-rules" && tc.wantErr == ""
 			const file = "finished/org/envelope/digest/signed.pdf"
 			if checkFile {
+				for _, prefix := range []string{"documents/", "imports/"} {
+					for _, step := range tc.replies {
+						step.path = strings.Replace(step.path, "finished/", prefix, 1)
+						remaining = append(remaining, step)
+					}
+				}
 				// Lock checks existence. The bucket rule already protected this upload.
 				remaining = append(remaining, reply{"HEAD", "/files/" + file, 200, ""})
 			}

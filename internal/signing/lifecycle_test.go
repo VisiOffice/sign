@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/VisiOffice/sign/internal/audit"
 	"github.com/VisiOffice/sign/internal/envelope"
@@ -35,6 +36,8 @@ func TestAccessCodeAndOrigin(t *testing.T) {
 			status       int
 		}{{"", "", 403}, {"https://other.example.test", "same-site", 403}, {"https://other.example.test", "same-origin", 403}, {"", "same-origin", 200}} {
 			req := httptest.NewRequest("POST", "/api/sign/verify-access-code", strings.NewReader(`{"code":"correct"}`))
+			req.Header.Set("X-Envelope-ID", v.EnvelopeID)
+			req.Header.Set("X-Signer-ID", v.Signer.ID)
 			req.Header.Set("Origin", tc.origin)
 			req.Header.Set("Sec-Fetch-Site", tc.site)
 			req.AddCookie(f.cookie)
@@ -370,4 +373,43 @@ func TestRegisteredWorkersDeliverMail(t *testing.T) {
 		f.open(match[1], true)
 		f.count(1, "SELECT count(*) FROM jobs WHERE kind='signing.tick' AND done_at IS NULL AND dead_at IS NULL")
 	})
+}
+
+func TestStaleSigningPage(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		f := setup(t, db)
+		f.exec("UPDATE envelopes SET signing_order='parallel' WHERE id='env'")
+		f.send("{}")
+		f.open(f.copy("one"), true)
+		first := f.page
+		f.open(f.copy("two"), true)
+		second := f.page
+		run := func() {
+			f.call("GET", "/api/sign/document", "", 409)
+			f.post("/api/sign/consent", `{"accepted":true}`, 409)
+			f.post("/api/sign/decline", `{"reason":"wrong tab"}`, 409)
+			f.post("/api/sign/complete", `{"fields":[]}`, 409)
+			f.post("/api/sign/verify-access-code", `{"code":"1234"}`, 409)
+			f.post("/api/sign/email-code", "", 409)
+			f.post("/api/sign/email-code", `{"code":"1234"}`, 409)
+		}
+		f.page = first
+		run()
+		f.page = second
+		f.page.EnvelopeID = "sr_different"
+		run()
+		f.page = view{}
+		run()
+		f.count(0, "SELECT count(*) FROM signer_sessions WHERE consented_at IS NOT NULL OR email_hash IS NOT NULL")
+		f.page = second
+		f.accept()
+	})
+}
+
+func TestSignerUserAgentLimit(t *testing.T) {
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("User-Agent", strings.Repeat("a", 511)+"é")
+	if got := requestEvidence(r).agent; len(got) > 512 || !utf8.ValidString(got) {
+		t.Fatalf("invalid user agent length %d", len(got))
+	}
 }

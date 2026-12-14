@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/VisiOffice/sign/internal/actor"
+	"github.com/VisiOffice/sign/internal/audit"
 	"github.com/VisiOffice/sign/internal/envelope"
 	"github.com/VisiOffice/sign/internal/store"
 )
@@ -30,7 +31,7 @@ func (s *Service) Remind(ctx context.Context, a actor.Actor, envelopeID, signerI
 }
 
 // IssueLink returns a fresh signing link for signerID, whose turn it must be, for the caller to
-// deliver. It revokes the signer's previous link and sessions, including an emailed link, and
+// deliver. Only the creator and organization managers can retrieve it. It revokes the signer's previous link and sessions, including an emailed link, and
 // counts as this turn's invitation: none is emailed for the turn afterwards, though reminders
 // still are.
 func (s *Service) IssueLink(ctx context.Context, a actor.Actor, envelopeID, signerID string) (Link, error) {
@@ -84,6 +85,14 @@ func (s *Service) issueLinks(ctx context.Context, a actor.Actor, envelopeID, sig
 		if e.org != a.OrgID {
 			return store.ErrNotFound
 		}
+		isCreator := a.Via == actor.ViaSession && a.UserID == e.creator
+		if kind == copyLink && !isCreator && !a.CanManage() {
+			return store.ErrNotFound
+		}
+		who := audit.Actor{Kind: audit.ActorSender, ID: a.UserID}
+		if a.Via == actor.ViaAPIKey {
+			who = audit.Actor{Kind: audit.ActorAPI, ID: a.KeyID}
+		}
 		if !e.active(s.now()) {
 			return inactive
 		}
@@ -95,7 +104,7 @@ func (s *Service) issueLinks(ctx context.Context, a actor.Actor, envelopeID, sig
 			if signerID != "" && p.id != signerID {
 				continue
 			}
-			out.url, out.expires, err = s.issue(ctx, tx, e, p, kind, req)
+			out.url, out.expires, err = s.issue(ctx, tx, e, p, kind, who, req)
 			if err != nil {
 				return err
 			}

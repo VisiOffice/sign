@@ -2,10 +2,11 @@ package pdfrepair
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"sort"
 
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/types"
@@ -906,17 +907,23 @@ func (s *snapshot) serialize(rootNum, infoNum int, trailerID types.Array) ([]byt
 // reconstruct attempts to build a clean single-revision PDF from scanned objects,
 // rolling back to an earlier %%EOF revision if a trailing incremental update
 // corrupted the catalog or page tree.
-func reconstruct(sp *scannedPDF) ([]byte, int, []string, []string, error) {
-	// Candidate cutoffs: full file first (-1), then earlier %%EOF boundaries from
-	// newest to oldest (in case a trailing incremental update broke the document).
-	cutoffs := []int{-1}
-	for i := len(sp.eofOffsets) - 1; i >= 0; i-- {
-		cutoffs = append(cutoffs, sp.eofOffsets[i])
-	}
-	// Deduplicate cutoffs while preserving order.
-	cutoffs = slices.Compact(cutoffs)
-
-	for idx, maxOff := range cutoffs {
+func reconstruct(ctx context.Context, sp *scannedPDF, budget *workBudget) ([]byte, int, []string, []string, error) {
+	// buildSnapshot examines every recovered object, even for an earlier cutoff.
+	// Charge that scan before allocating or cloning anything for each attempt.
+	for idx := 0; idx <= len(sp.eofOffsets); idx++ {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, nil, nil, err
+		}
+		if idx >= maxRevisionCandidates {
+			return nil, 0, nil, nil, ErrBudget
+		}
+		if err := budget.visit(len(sp.objects) + len(sp.trailers)); err != nil {
+			return nil, 0, nil, nil, err
+		}
+		maxOff := -1
+		if idx > 0 {
+			maxOff = sp.eofOffsets[len(sp.eofOffsets)-idx]
+		}
 		snap := buildSnapshot(sp, maxOff)
 		rootNum, infoNum, trailerID, ok := snap.findRootAndTrailer()
 		if !ok {
@@ -931,7 +938,13 @@ func reconstruct(sp *scannedPDF) ([]byte, int, []string, []string, error) {
 			continue
 		}
 		// Verify the rewritten PDF passes strict soundness checks.
-		verifiedPages, issue, err := strictCheck(out)
+		verifiedPages, issue, err := strictCheck(ctx, out, budget)
+		if errors.Is(err, ErrBudget) {
+			return nil, 0, nil, nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, 0, nil, nil, err
+		}
 		if err != nil || issue != "" || verifiedPages == 0 {
 			continue
 		}

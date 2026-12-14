@@ -78,7 +78,7 @@ func (s *Service) envelopeJob(ctx context.Context, j jobs.Job) error {
 			if p.urlDelivery || p.issued != nil {
 				continue
 			}
-			if _, _, err = s.issue(ctx, tx, e, p, invitation, evidence{}); err != nil {
+			if _, _, err = s.issue(ctx, tx, e, p, invitation, audit.Actor{Kind: audit.ActorSystem}, evidence{}); err != nil {
 				return err
 			}
 		}
@@ -165,7 +165,7 @@ func (s *Service) maintain(ctx context.Context, tx *store.Tx, e envelopeState, p
 		if p.urlDelivery || p.issued == nil || p.reminders >= e.maximum || now.Before(p.issued.AddDate(0, 0, e.interval)) {
 			continue
 		}
-		if _, _, err := s.issue(ctx, tx, e, p, reminder, evidence{}); err != nil {
+		if _, _, err := s.issue(ctx, tx, e, p, reminder, audit.Actor{Kind: audit.ActorSystem}, evidence{}); err != nil {
 			return err
 		}
 	}

@@ -3,6 +3,7 @@ package pdfrepair
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -14,9 +15,10 @@ import (
 )
 
 const (
-	maxObjNumber   = 10_000_000
-	maxHeaderScan  = 64 << 10
-	maxScannedObjs = 1_000_000
+	maxObjNumber          = 10_000_000
+	maxHeaderScan         = 64 << 10
+	maxObjectVisits       = 250_000
+	maxRevisionCandidates = 32
 )
 
 type recoveredObj struct {
@@ -89,7 +91,7 @@ func findHeader(pdf []byte) (int, string, bool) {
 	return idx, ver, true
 }
 
-func scanPDF(pdf []byte) (*scannedPDF, error) {
+func scanPDF(ctx context.Context, pdf []byte, budget *workBudget) (*scannedPDF, error) {
 	if len(pdf) == 0 {
 		return nil, fmt.Errorf("empty input: %w", ErrUnrepairable)
 	}
@@ -111,8 +113,8 @@ func scanPDF(pdf []byte) (*scannedPDF, error) {
 	order := 0
 
 	for pos < len(text) {
-		if len(sp.objects) >= maxScannedObjs {
-			return nil, fmt.Errorf("too many PDF objects: %w", ErrUnrepairable)
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		// Skip whitespace.
 		for pos < len(text) && isPDFWhite(text[pos]) {
@@ -125,6 +127,9 @@ func scanPDF(pdf []byte) (*scannedPDF, error) {
 		// Handle comments and %%EOF markers.
 		if text[pos] == '%' {
 			if strings.HasPrefix(text[pos:], "%%EOF") {
+				if len(sp.eofOffsets) >= maxRevisionCandidates {
+					return nil, ErrBudget
+				}
 				sp.eofOffsets = append(sp.eofOffsets, pos)
 			}
 			pos = skipToEOL(text, pos)
@@ -134,6 +139,9 @@ func scanPDF(pdf []byte) (*scannedPDF, error) {
 		// Check for indirect object header: <num> <gen> obj
 		if text[pos] >= '0' && text[pos] <= '9' {
 			if obj, nextPos, parsed, issue := tryParseIndirectObject(text, pos); parsed {
+				if err := budget.visit(1); err != nil {
+					return nil, err
+				}
 				if issue != "" {
 					addUnique(&sp.issues, issue)
 				}
@@ -197,7 +205,9 @@ func scanPDF(pdf []byte) (*scannedPDF, error) {
 
 	// Unpack all valid /Type /ObjStm object streams so compressed objects are
 	// recovered even when xref streams are damaged or truncated.
-	sp.unpackObjectStreams()
+	if err := sp.unpackObjectStreams(ctx, budget); err != nil {
+		return nil, err
+	}
 
 	// Check indirect /Length mismatches for reporting.
 	sp.checkIndirectLengths()
@@ -491,7 +501,7 @@ func validZlib(data string) bool {
 	return err == nil
 }
 
-func (sp *scannedPDF) unpackObjectStreams() {
+func (sp *scannedPDF) unpackObjectStreams(ctx context.Context, work *workBudget) error {
 	// Build a quick lookup map of top-level objects so indirect /N, /First,
 	// /Filter, and /DecodeParms on ObjStm can be resolved.
 	topByNum := make(map[int]recoveredObj, len(sp.objects))
@@ -534,6 +544,12 @@ func (sp *scannedPDF) unpackObjectStreams() {
 		firstVal, okF := resolveTop(meta["First"]).(types.Integer)
 		if !okN || !okF || nVal < 1 || int(nVal) > maxXRefEntries || firstVal < 0 || int(firstVal) > len(decoded) {
 			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := work.visit(int(nVal)); err != nil {
+			return err
 		}
 		c := cursor(decoded[:firstVal])
 		body := decoded[firstVal:]
@@ -585,6 +601,7 @@ func (sp *scannedPDF) unpackObjectStreams() {
 		}
 	}
 	sp.objects = append(sp.objects, unpacked...)
+	return nil
 }
 
 func decodeStreamBytes(meta types.Dict, raw string, resolve func(types.Object) types.Object, budget *int) (string, error) {

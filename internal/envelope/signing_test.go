@@ -255,3 +255,17 @@ func TestSendTransaction(t *testing.T) {
 		}
 	})
 }
+
+func TestHistoricalFieldDigest(t *testing.T) {
+	// This is the JSON emitted for a field before migration 0009.
+	want := digest([]byte(`[{"id":"f","signer_id":"p","type":"signature","role":"","page":1,"x":0,"y":0,"width":0,"height":0,"required":true,"label":"","validation_pattern":"","value":"Ada","filled_at":null}]`))
+	value := "Ada"
+	fields := []Field{{Placement: Placement{ID: "f", SignerID: "p", Type: "signature", Page: 1, Required: true}, Value: &value}}
+	if ok, err := MatchFieldDigest(fields, want); !ok || err != nil {
+		t.Fatalf("historical signature: %v %v", ok, err)
+	}
+	fields[0].DefaultValue = "Changed"
+	if ok, err := MatchFieldDigest(fields, want); ok || err != nil {
+		t.Fatalf("changed field: %v %v", ok, err)
+	}
+}

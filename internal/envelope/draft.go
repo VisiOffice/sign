@@ -465,9 +465,25 @@ func enqueue(ctx context.Context, tx *store.Tx, id, kind string) error {
 	_, err := jobs.Enqueue(ctx, tx, kind, map[string]string{"envelope_id": id}, jobs.EnqueueOptions{})
 	return err
 }
+
+// The caller holds the envelope lock shared with the last signature and finalize.
+func checkAwaitingFinalize(ctx context.Context, tx *store.Tx, id string) error {
+	var ready bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM envelopes_ready_to_finalize WHERE id=?)", id).Scan(&ready); err != nil {
+		return err
+	}
+	if ready {
+		return StateError("all required signers have signed")
+	}
+	return nil
+}
+
 func voidEnvelope(ctx context.Context, tx *store.Tx, a actor.Actor, e Envelope, reason string) error {
 	if e.Status != "sent" && e.Status != "draft" {
 		return StateError("only a draft or sent envelope can be voided")
+	}
+	if err := checkAwaitingFinalize(ctx, tx, e.ID); err != nil {
+		return err
 	}
 	if strings.TrimSpace(reason) == "" {
 		return ValidationError("a void reason is required")

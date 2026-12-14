@@ -37,7 +37,10 @@ func (e Envelope) correctionAccess(ctx context.Context, tx *store.Tx, me string)
 	if owner != me {
 		return store.ErrNotFound
 	}
-	return active(e)
+	if err := active(e); err != nil {
+		return err
+	}
+	return checkAwaitingFinalize(ctx, tx, e.ID)
 }
 
 // Correct applies a sender's edits, revokes superseded credentials and records the

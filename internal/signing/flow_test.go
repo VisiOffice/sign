@@ -3,6 +3,7 @@ package signing
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,7 @@ const origin = "https://sign.example.test"
 const envPath = "/api/envelopes/sr_env"
 
 type fixture struct {
+	page   view
 	t      *testing.T
 	db     *store.DB
 	s      *Service
@@ -102,6 +104,8 @@ func (f *fixture) call(method, path, body string, status int) *httptest.Response
 	f.t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Origin", origin)
+	req.Header.Set("X-Envelope-ID", f.page.EnvelopeID)
+	req.Header.Set("X-Signer-ID", f.page.Signer.ID)
 	req.Header.Set("User-Agent", "Signing test browser")
 	req.Header.Set("Content-Type", "application/json")
 	if strings.HasPrefix(path, "/api/envelopes") && f.org != "" {
@@ -183,6 +187,7 @@ func (f *fixture) open(raw string, valid bool) {
 		f.t.Fatal("invalid cookie attributes")
 	}
 	f.cookie = c[0]
+	f.page = readView(f.t, f.call("GET", "/api/sign/session", "", 200))
 	f.count(1, "SELECT count(*) FROM signer_sessions WHERE id=?", hash(f.cookie.Value))
 }
 
@@ -230,6 +235,7 @@ func TestSequentialSigning(t *testing.T) {
 		if err := f.s.Register(q); err != nil {
 			t.Fatal(err)
 		}
+		f.exec("INSERT INTO signers(id,envelope_id,name,email,order_index,role) VALUES('cc','env','Records','cc@example.test',3,'CC')")
 		f.send(`{"expires_in_days":3}`)
 		var job jobs.Job
 		var payload string
@@ -256,6 +262,15 @@ func TestSequentialSigning(t *testing.T) {
 		f.complete("one", 409)
 		f.accept()
 		f.complete("two", 404)
+		before, err := audit.NewSQLStore(db).List(t.Context(), "env")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range before {
+			if e.Metadata["operation"] == "authorize_signature" {
+				t.Error("rejected submission authorized")
+			}
+		}
 		v = readView(t, f.complete("one", 200))
 		if v.Completed == nil || v.Status != "completed" {
 			t.Fatal("missing completed snapshot")
@@ -281,6 +296,15 @@ func TestSequentialSigning(t *testing.T) {
 		f.job("envelope.notify_signers", "")
 		f.count(1, "SELECT count(*) FROM jobs WHERE kind='envelope.finalize'")
 		f.count(2, "SELECT count(*) FROM mail_outbox WHERE kind=?", mail.KindSignerCompleted)
+		who := actor.Actor{Via: actor.ViaSession, UserID: "sender", OrgID: f.org}
+		message := "too late"
+		var state envelope.StateError
+		if _, err := f.s.envelopes.Correct(t.Context(), who, "env", envelope.Correction{Message: &message}); !errors.As(err, &state) {
+			t.Errorf("correction after last signature: %v", err)
+		}
+		if _, err := f.s.envelopes.Void(t.Context(), who, "env", message); !errors.As(err, &state) {
+			t.Errorf("void after last signature: %v", err)
+		}
 		f.open(second, false)
 		ev, err := audit.NewSQLStore(db).List(t.Context(), "env")
 		if err != nil {
@@ -291,6 +315,10 @@ func TestSequentialSigning(t *testing.T) {
 		}
 		for _, e := range ev {
 			switch e.Action {
+			case audit.ActionSignerReminded:
+				if e.Metadata["purpose"] == "invitation" && (e.Actor.Kind != audit.ActorSystem || e.Metadata["signer_id"] == nil) {
+					t.Error("worker invitation attribution")
+				}
 			case audit.ActionSignerViewed, audit.ActionSignerConsent:
 				if e.IP != "192.0.2.1" || e.UserAgent != "Signing test browser" || e.Actor.Kind != audit.ActorSigner {
 					t.Fatal("missing request evidence")

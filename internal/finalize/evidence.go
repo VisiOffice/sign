@@ -11,27 +11,74 @@ import (
 	"github.com/VisiOffice/sign/internal/audit"
 	"github.com/VisiOffice/sign/internal/certificate"
 	"github.com/VisiOffice/sign/internal/envelope"
+	"github.com/VisiOffice/sign/internal/jobs"
 	"github.com/VisiOffice/sign/internal/pdfsign"
 	"github.com/VisiOffice/sign/internal/store"
 )
 
 func stampFields(ctx context.Context, tx *store.Tx, id string) ([]pdfsign.Field, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT f.type,f.page,f.x,f.y,f.width,f.height,f.required,
-		COALESCE(f.signature_data_url,f.value,'') FROM fields f JOIN signers s ON s.id=f.signer_id
-		WHERE f.envelope_id=? AND s.status='signed' ORDER BY f.page,f.y,f.x,f.id`, id)
+	stored, err := envelope.EvidenceFields(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	trail, err := audit.InTx(tx).List(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := audit.Verify(trail); err != nil {
+		return nil, jobs.Permanent(err)
+	}
+	digests := make(map[string]string)
+	for _, event := range trail {
+		if event.Action == audit.ActionSignerSigned {
+			signer, _ := event.Metadata["signer_id"].(string)
+			digests[signer], _ = event.Metadata["fields_sha256"].(string)
+		}
+	}
+	grouped := make(map[string][]envelope.Field)
+	for _, field := range stored {
+		grouped[field.SignerID] = append(grouped[field.SignerID], field)
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT id FROM signers WHERE envelope_id=? AND status='signed'", id)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var fields []pdfsign.Field
+	signed := make(map[string]bool)
 	for rows.Next() {
-		var f pdfsign.Field
-		var required bool
-		if err := rows.Scan(&f.Kind, &f.Page, &f.X, &f.Y, &f.W, &f.H, &required, &f.Value); err != nil {
+		var sid string
+		if err := rows.Scan(&sid); err != nil {
 			return nil, err
 		}
+		matches, err := envelope.MatchFieldDigest(grouped[sid], digests[sid])
+		if err != nil {
+			return nil, err
+		}
+		if !matches {
+			return nil, jobs.Permanent(errors.New("signed field digest differs from audit evidence"))
+		}
+		signed[sid] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(signed) != len(digests) {
+		return nil, jobs.Permanent(errors.New("signed field digest has no matching signer"))
+	}
+
+	var fields []pdfsign.Field
+	for _, row := range stored {
+		if !signed[row.SignerID] {
+			continue
+		}
+		f := pdfsign.Field{Kind: pdfsign.FieldKind(row.Type), Page: row.Page, X: row.X, Y: row.Y, W: row.Width, H: row.Height}
+		if row.SignatureDataURL != nil {
+			f.Value = *row.SignatureDataURL
+		} else if row.Value != nil {
+			f.Value = *row.Value
+		}
 		if strings.TrimSpace(f.Value) == "" || f.Kind == pdfsign.Checkbox && f.Value == "false" {
-			if required {
+			if row.Required {
 				return nil, errors.New("missing required signed field")
 			}
 			continue
@@ -45,7 +92,7 @@ func stampFields(ctx context.Context, tx *store.Tx, id string) ([]pdfsign.Field,
 		}
 		fields = append(fields, f)
 	}
-	return fields, rows.Err()
+	return fields, nil
 }
 
 func certificateData(ctx context.Context, tx *store.Tx, id, signedSHA string, prepared time.Time) (certificate.Data, string, error) {
@@ -82,7 +129,7 @@ func certificateData(ctx context.Context, tx *store.Tx, id, signedSHA string, pr
 		d.CompletedAt = last
 	}
 
-	rows, err := tx.QueryContext(ctx, `SELECT id,name,email,CASE WHEN lower(role)='cc' THEN 'CC recipient' ELSE status END,signed_at,consent_text FROM signers
+	rows, err := tx.QueryContext(ctx, `SELECT id,name,email,CASE WHEN lower(role)='cc' THEN 'CC recipient' ELSE status END,signed_at,consent_text,consented_at FROM signers
 		WHERE envelope_id=? ORDER BY order_index,id`, id)
 	if err != nil {
 		return d, "", err
@@ -93,8 +140,8 @@ func certificateData(ctx context.Context, tx *store.Tx, id, signedSHA string, pr
 	for rows.Next() {
 		var signer certificate.Signer
 		var signerID, consent string
-		var signedAt sql.NullTime
-		if err := rows.Scan(&signerID, &signer.Name, &signer.Email, &signer.Status, &signedAt, &consent); err != nil {
+		var signedAt, consentAt sql.NullTime
+		if err := rows.Scan(&signerID, &signer.Name, &signer.Email, &signer.Status, &signedAt, &consent, &consentAt); err != nil {
 			return d, "", err
 		}
 		if signer.Status == "signed" {
@@ -102,7 +149,10 @@ func certificateData(ctx context.Context, tx *store.Tx, id, signedSHA string, pr
 				return d, "", errors.New("missing signer completion evidence")
 			}
 			signer.SignedAt = signedAt.Time
-			signer.ConsentAt = signedAt.Time
+			signer.ConsentAt = signedAt.Time // Self-signing accepts consent with the signature.
+			if consentAt.Valid {
+				signer.ConsentAt = consentAt.Time
+			}
 			signer.ConsentTextHash = digest([]byte(consent))
 			consents[signerID] = consent
 		}
@@ -144,7 +194,6 @@ func certificateData(ctx context.Context, tx *store.Tx, id, signedSHA string, pr
 				if e.Metadata["new_email"] != nil {
 					// Prior events remain in the trail, but belong to the former recipient.
 					signer.VerificationMethod, signer.IP, signer.UserAgent = "", "", ""
-					signer.ConsentAt = signer.SignedAt
 				}
 			case audit.ActionSignerVerified:
 				method, _ := e.Metadata["method"].(string)
@@ -152,8 +201,6 @@ func certificateData(ctx context.Context, tx *store.Tx, id, signedSHA string, pr
 				if success && method != "" {
 					signer.VerificationMethod = method
 				}
-			case audit.ActionSignerConsent:
-				signer.ConsentAt = e.OccurredAt
 			case audit.ActionSignerSigned:
 				if hash, ok := e.Metadata["consent_sha256"].(string); ok && hash != signer.ConsentTextHash {
 					return d, "", errors.New("signer consent differs from the audit trail")

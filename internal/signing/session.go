@@ -75,6 +75,9 @@ func (s *Service) withSession(r *http.Request, needVerification bool, fn func(*s
 		if err != nil {
 			return err
 		}
+		if r.Pattern != "GET /api/sign/session" && (r.Header.Get("X-Envelope-ID") != "sr_"+a.e.id || r.Header.Get("X-Signer-ID") != "sig_"+a.p.id) {
+			return &problem{409, "signer_mismatch", "This page belongs to a different signing session. Reopen its signing link."}
+		}
 		if needVerification && !a.verified() {
 			return required
 		}

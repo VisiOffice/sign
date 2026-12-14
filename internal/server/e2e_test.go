@@ -163,6 +163,7 @@ func (a *app) openLink(token string) string {
 		a.t.Fatalf("GET /sign = %d %q", res.StatusCode, body)
 	}
 	checkSecurityHeaders(a.t, "/sign", res.Header, "no-referrer")
+	a.signingSession(200)
 	return session
 }
 
@@ -188,6 +189,9 @@ func (a *app) signingSession(want int) signingSession {
 	a.t.Helper()
 	var out struct{ Session signingSession }
 	a.json("GET", "/api/sign/session", nil, want, &out)
+	if want == 200 {
+		a.signingPage = out.Session
+	}
 	return out.Session
 }
 
@@ -1063,6 +1067,7 @@ func TestParallelSignersAtOnce(t *testing.T) {
 			go func() {
 				body, _ := json.Marshal(map[string]any{"fields": x.v})
 				req, _ := http.NewRequest("POST", a.base+"/api/sign/complete", bytes.NewReader(body))
+				x.b.signingPage.bind(req)
 				req.Header.Set("Origin", a.base)
 				req.Header.Set("Content-Type", "application/json")
 				res, err := x.b.client.Do(req)
@@ -1269,4 +1274,9 @@ func TestEmailCode(t *testing.T) {
 		t.Fatalf("status %q", got)
 	}
 	f.checkLogs()
+}
+
+func (s signingSession) bind(r *http.Request) {
+	r.Header.Set("X-Envelope-ID", s.EnvelopeID)
+	r.Header.Set("X-Signer-ID", s.Signer.ID)
 }

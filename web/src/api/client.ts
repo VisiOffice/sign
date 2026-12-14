@@ -97,15 +97,21 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
   return (await res.json()) as T
 }
 
-async function requestBytes(path: string): Promise<Uint8Array> {
+async function requestBytes(path: string, headers?: Record<string, string>): Promise<Uint8Array> {
   const res = await fetch(path, {
     credentials: 'include',
-    headers: { Accept: 'application/pdf' },
+    headers: { Accept: 'application/pdf', ...headers },
   })
   if (!res.ok) {
     throw new ApiError(res.status, 'download_failed', `Failed to load PDF (${res.status})`)
   }
   return new Uint8Array(await res.arrayBuffer())
+}
+
+type SigningTarget = Pick<SigningSessionResponse['session'], 'envelope_id' | 'signer'>
+
+function signingHeaders(target: SigningTarget) {
+  return { 'X-Envelope-ID': target.envelope_id, 'X-Signer-ID': target.signer.id }
 }
 
 export const api = {
@@ -329,52 +335,57 @@ export const api = {
     return requestJson('/api/sign/session')
   },
 
-  getSigningDocumentPdf(): Promise<Uint8Array> {
+  getSigningDocumentPdf(target: SigningTarget): Promise<Uint8Array> {
     if (isMockApi) return mockStore.getSigningDocumentPdf()
-    return requestBytes('/api/sign/document')
+    return requestBytes('/api/sign/document', signingHeaders(target))
   },
 
-  verifyAccessCode(req: VerifyAccessCodeRequest): Promise<SigningSessionResponse> {
+  verifyAccessCode(target: SigningTarget, req: VerifyAccessCodeRequest): Promise<SigningSessionResponse> {
     if (isMockApi) return mockStore.verifyAccessCode(req)
     return requestJson('/api/sign/verify-access-code', {
       method: 'POST',
+      headers: signingHeaders(target),
       body: JSON.stringify(req),
     })
   },
 
-  requestEmailCode(): Promise<EmailCodeSendResponse> {
+  requestEmailCode(target: SigningTarget): Promise<EmailCodeSendResponse> {
     if (isMockApi) return mockStore.requestEmailCode()
-    return requestJson('/api/sign/email-code', { method: 'POST' })
+    return requestJson('/api/sign/email-code', { method: 'POST', headers: signingHeaders(target) })
   },
 
-  verifyEmailCode(req: VerifyEmailCodeRequest): Promise<SigningSessionResponse> {
+  verifyEmailCode(target: SigningTarget, req: VerifyEmailCodeRequest): Promise<SigningSessionResponse> {
     if (isMockApi) return mockStore.verifyEmailCode(req)
     return requestJson('/api/sign/email-code', {
       method: 'POST',
+      headers: signingHeaders(target),
       body: JSON.stringify(req),
     })
   },
 
-  acceptConsent(req: AcceptConsentRequest): Promise<SigningSessionResponse> {
+  acceptConsent(target: SigningTarget, req: AcceptConsentRequest): Promise<SigningSessionResponse> {
     if (isMockApi) return mockStore.acceptConsent(req)
     return requestJson('/api/sign/consent', {
       method: 'POST',
+      headers: signingHeaders(target),
       body: JSON.stringify(req),
     })
   },
 
-  completeSigning(req: CompleteSigningRequest): Promise<SigningSessionResponse> {
+  completeSigning(target: SigningTarget, req: CompleteSigningRequest): Promise<SigningSessionResponse> {
     if (isMockApi) return mockStore.completeSigning(req)
     return requestJson('/api/sign/complete', {
       method: 'POST',
+      headers: signingHeaders(target),
       body: JSON.stringify(req),
     })
   },
 
-  declineSigning(req: DeclineSigningRequest): Promise<SigningSessionResponse> {
+  declineSigning(target: SigningTarget, req: DeclineSigningRequest): Promise<SigningSessionResponse> {
     if (isMockApi) return mockStore.declineSigning(req)
     return requestJson('/api/sign/decline', {
       method: 'POST',
+      headers: signingHeaders(target),
       body: JSON.stringify(req),
     })
   },

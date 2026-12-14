@@ -241,8 +241,12 @@ func (s *Service) UploadWith(ctx context.Context, a actor.Actor, src Source, att
 	if d.Kind == "pdf" {
 		// Signing appends an incremental update, which needs a structurally sound file, so a
 		// damaged upload is rewritten once, here, and that rewrite becomes the original.
-		out, r, err := pdfrepair.Repair(data)
+		out, r, err := repairUpload(ctx, data)
 		switch {
+		case errors.Is(err, pdfrepair.ErrBudget):
+			return d, ValidationError(err.Error())
+		case ctx.Err() != nil:
+			return d, ctx.Err()
 		case errors.Is(err, pdfrepair.ErrSigned):
 			// Already signed: rewriting would break those signatures, and signing on top
 			// appends an update without touching them. Stored as received if it is sound.
@@ -345,4 +349,17 @@ func (s *Service) Document(ctx context.Context, a actor.Actor, documentID, versi
 		return d, fmt.Errorf("reading suggested fields: %w", err)
 	}
 	return d, nil
+}
+
+// Limit concurrent parser allocations across all upload services in this process.
+var repairSlots = make(chan struct{}, 2)
+
+func repairUpload(ctx context.Context, data []byte) ([]byte, pdfrepair.Report, error) {
+	select {
+	case repairSlots <- struct{}{}:
+		defer func() { <-repairSlots }()
+	case <-ctx.Done():
+		return nil, pdfrepair.Report{}, ctx.Err()
+	}
+	return pdfrepair.RepairContext(ctx, data)
 }

@@ -46,7 +46,8 @@ Status: pre-alpha. This describes the target; sections are built phase by phase.
   without the token. Signing pages send `Referrer-Policy: no-referrer`.
 - Optional second factor: an access code from the sender, or a one-time code by email.
 - Every action re-checks that the envelope is active, unexpired, verified and that it is this
-  signer's turn. The consent text shown is stored per signer and hashed into the audit chain.
+  signer's turn. Document reads and signer mutations also check the envelope and signer IDs
+  displayed by the requesting page against the session cookie. The consent text shown is stored per signer and hashed into the audit chain.
 
 ## Files
 
@@ -76,11 +77,13 @@ and by every envelope created from it.
   includes a repair note in its first hash-chained event. Its completion certificate shows the
   upload and repaired digests and a short description of the actions.
 - **Completion certificate:** every signer, consent, hash and the full audit trail, over as many
-  pages as needed.
-- **Audit trail:** append-only and hash-chained; the chain's final hash is printed on the
-  certificate and covered by the seal.
-- **Seal (optional):** PAdES B-B to B-LTA with an RFC 3161 timestamp authority; fails closed rather
-  than producing a weaker document. Off unless a certificate is configured.
+  pages as needed. The consent time comes from the session that committed the signature.
+- **Audit trail:** the certificate records the hash-chain head immediately before publication.
+  The finalization event then appends the SHA-256 of both published files to the trail.
+- **Seal (optional):** Finalization verifies each signer's field digest before stamping. When
+  configured, it seals the signed document, prints its SHA-256 on the completion certificate,
+  and seals the certificate with the same key and PAdES level. Both exact PDFs are staged before
+  publication. Timestamped levels use an RFC 3161 authority. A seal failure stops publication.
 
 ## Hosted-only features
 

@@ -103,8 +103,10 @@ func NewS3(ctx context.Context, cfg S3Config) (*S3, error) {
 		}
 		s.objectLock = true
 	case "bucket-rules":
-		if err := s.checkBucketRules(ctx); err != nil {
-			return nil, fmt.Errorf("blob: storage.lock=bucket-rules: checking finished/ in bucket %q: %w", s.bucket, err)
+		for _, prefix := range []string{"finished/", "documents/", "imports/"} {
+			if err := s.checkBucketRules(ctx, prefix); err != nil {
+				return nil, fmt.Errorf("blob: storage.lock=bucket-rules: checking %s in bucket %q: %w", prefix, s.bucket, err)
+			}
 		}
 	default:
 		return nil, errors.New("blob: storage.lock must be object-lock, bucket-rules or none")
@@ -132,10 +134,10 @@ func refusedByBucketRule(err error) bool {
 	return httpStatus(err) == http.StatusConflict && errors.As(err, &apiErr) && apiErr.ErrorCode() == "ObjectLockedByBucketPolicy"
 }
 
-func (s *S3) checkBucketRules(ctx context.Context) error {
+func (s *S3) checkBucketRules(ctx context.Context, prefix string) error {
 	// An unconditional write tests the provider directly. Put and Delete on the Store
 	// enforce VisiSign's own safeguards, which cannot establish provider retention.
-	const key = "finished/_lock-canary/probe"
+	key := prefix + "_lock-canary/probe"
 	_, err := s.client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket: aws.String(s.bucket), Key: aws.String(key), Body: strings.NewReader("1"),
 	})
@@ -152,7 +154,7 @@ func (s *S3) checkBucketRules(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("deleting canary %s: %w", key, probeError(err))
 	}
-	return fmt.Errorf("bucket allowed deletion of %s (configure a bucket lock rule covering finished/)", key)
+	return fmt.Errorf("bucket allowed deletion of %s (configure a bucket lock rule covering %s)", key, prefix)
 }
 
 // ObjectLock reports whether this store applies per-object S3 retention.

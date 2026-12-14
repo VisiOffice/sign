@@ -6,7 +6,7 @@ gets the signed PDF with a completion certificate and a tamper-evident audit tra
 - One Go binary and one container: API, signing pages and web app.
 - SQLite or Postgres. Files on local disk, S3-compatible storage, or VisiOffice Drive.
 - Sign in with built-in accounts (passkeys, emailed links) or any OIDC provider.
-- Stamps fields without rewriting the original PDF; optional PAdES seals with timestamps.
+- Stamps fields without rewriting the original PDF. Optional PAdES seals protect both the signed PDF and the completion certificate.
 
 **Status: pre-alpha.** Being built in the open. Not ready for real documents yet.
 A hosted copy will run at https://sign.visioffice.app.

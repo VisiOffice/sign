@@ -118,18 +118,52 @@ func TestSealFailureRetriedByQueue(t *testing.T) {
 		if !bytes.HasPrefix(pdf, f.original) || !bytes.Contains(pdf, []byte("/ETSI.CAdES.detached")) || !bytes.Contains(pdf, []byte("/ByteRange")) {
 			t.Fatal("missing PAdES signature revision")
 		}
+		cert := f.download("certificate.pdf", "org", 200)
+		if !bytes.Contains(cert, []byte("/ETSI.CAdES.detached")) {
+			t.Error("completion certificate has no seal")
+		}
 		t.Run("sealed_qpdf", func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "sealed.pdf")
 			requireOK(t, os.WriteFile(path, pdf, 0600))
 			pdfTool(t, "qpdf", nil, "--check", path)
 		})
-		t.Run("validate_signature", func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "signed.pdf")
-			requireOK(t, os.WriteFile(path, pdf, 0600))
-			out := pdfTool(t, "pdfsig", nil, "-nocert", "-no-ocsp", path)
-			if !bytes.Contains([]byte(out), []byte("Signature is Valid")) {
-				t.Errorf("pdfsig: %s", out)
-			}
-		})
+		for name, data := range map[string][]byte{"signed.pdf": pdf, "certificate.pdf": cert} {
+			t.Run("validate_"+name, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), name)
+				requireOK(t, os.WriteFile(path, data, 0600))
+				out := pdfTool(t, "pdfsig", nil, "-nocert", "-no-ocsp", path)
+				if !bytes.Contains([]byte(out), []byte("Signature is Valid")) {
+					t.Errorf("pdfsig: %s", out)
+				}
+			})
+		}
+	})
+}
+
+func TestRetryReusesBothSealedFiles(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		cfg := config.Default()
+		sealCfg, crl := testSeal(t)
+		cfg.Seal = sealCfg
+		crl.available.Store(true)
+		previous := http.DefaultTransport
+		http.DefaultTransport = crl
+		t.Cleanup(func() { http.DefaultTransport = previous })
+		f := newFixture(t, db, cfg)
+		f.sign(0)
+		f.sign(1)
+		f.service.backend = failCertificateLock{f.disk}
+		job := f.job()
+		if err := f.service.handle(t.Context(), job); err == nil {
+			t.Fatal("expected certificate lock failure")
+		}
+		var signed, cert []byte
+		requireOK(t, db.QueryRowContext(t.Context(), "SELECT signed_pdf,certificate_pdf FROM finalize_pending WHERE envelope_id=?", f.id).Scan(&signed, &cert))
+		crl.available.Store(false)
+		f.service.backend = f.disk
+		requireOK(t, f.service.handle(t.Context(), job))
+		if !bytes.Equal(signed, f.download(SignedPDF, "org", 200)) || !bytes.Equal(cert, f.download(CertificatePDF, "org", 200)) {
+			t.Error("retry published different bytes")
+		}
 	})
 }

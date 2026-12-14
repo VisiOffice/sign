@@ -9,6 +9,8 @@ import (
 )
 
 var (
+	// ErrBudget reports that a PDF exceeded the bounded structural repair workload.
+	ErrBudget = errors.New("PDF repair work budget exhausted")
 	// ErrEncrypted reports a PDF that declares encryption.
 	ErrEncrypted = errors.New("pdfrepair: encrypted PDF is not supported")
 	// ErrSigned reports a PDF that already contains an existing digital signature;

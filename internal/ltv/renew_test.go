@@ -26,6 +26,7 @@ import (
 	"github.com/VisiOffice/sign/internal/audit"
 	"github.com/VisiOffice/sign/internal/blob"
 	"github.com/VisiOffice/sign/internal/config"
+	"github.com/VisiOffice/sign/internal/envelope"
 	"github.com/VisiOffice/sign/internal/finalize"
 	"github.com/VisiOffice/sign/internal/jobs"
 	"github.com/VisiOffice/sign/internal/pdfsign/seal"
@@ -208,13 +209,12 @@ func TestRenewalJob(t *testing.T) {
 		_, err = disk.Put(ctx, "uploaded", bytes.NewReader(upload), "application/pdf")
 		check(t, err)
 		exec("INSERT INTO envelopes(id,org_id,document_id,document_version_id,created_by,title,status,created_at,updated_at,sent_at) VALUES ('later','org','doc','v','u','A','sent',?,?,?)", now, now, now)
-		exec("INSERT INTO signers(id,envelope_id,name,email,order_index,status,signed_at,consent_text) VALUES ('p','later','Signer','p@example.test',1,'signed',?,'Agreed')", now)
-		_, err = audit.Append(ctx, audit.NewSQLStore(db), "later", audit.Event{Action: audit.ActionSignerSigned, Actor: audit.Actor{Kind: audit.ActorSigner, ID: "p"}})
-		check(t, err)
+		exec("INSERT INTO signers(id,envelope_id,name,email,order_index,status) VALUES ('p','later','Signer','p@example.test',1,'waiting')")
+		exec("INSERT INTO fields(id,envelope_id,signer_id,type,page,x,y,width,height,required) VALUES ('signature','later','p','signature',1,.1,.2,.5,.1,TRUE)")
+		check(t, envelope.New(db, disk).MarkSigned(ctx, "later", "p", "Agreed", envelope.Submission{ID: "signature", Value: "Signer"}))
 		fq := jobs.New(db, jobs.Options{PollInterval: 10 * time.Millisecond})
 		check(t, finalize.New(db, disk, cfg).Register(fq))
-		jid, err := fq.Enqueue(ctx, finalize.JobKind, map[string]string{"envelope_id": "later"}, jobs.EnqueueOptions{MaxAttempts: 1})
-		check(t, err)
+		jid := "envelope.finalize:later"
 		check(t, fq.Start(ctx))
 		t.Cleanup(func() { check(t, fq.Stop(context.Background())) })
 		finishBy := time.Now().Add(time.Minute)

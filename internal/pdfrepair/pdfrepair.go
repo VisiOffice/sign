@@ -2,6 +2,7 @@ package pdfrepair
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 )
@@ -14,12 +15,16 @@ import (
 // For a damaged PDF that needs repair, Check returns a Report with
 // NeedsRepair=true describing the issues in plain words, and a nil error.
 func Check(pdf []byte) (Report, error) {
-	rep, _, err := check(pdf)
+	budget := newBudget()
+	rep, _, err := check(context.Background(), pdf, &budget)
 	return rep, err
 }
 
-func check(pdf []byte) (Report, *scannedPDF, error) {
+func check(ctx context.Context, pdf []byte, budget *workBudget) (Report, *scannedPDF, error) {
 	rep := Report{}
+	if err := ctx.Err(); err != nil {
+		return rep, nil, err
+	}
 	if len(pdf) == 0 {
 		rep.addIssue("file is empty")
 		rep.finalizeSummary()
@@ -33,7 +38,13 @@ func check(pdf []byte) (Report, *scannedPDF, error) {
 		return rep, nil, fmt.Errorf("not a PDF: %w", ErrUnrepairable)
 	}
 
-	pages, issue, err := strictCheck(pdf)
+	pages, issue, err := strictCheck(ctx, pdf, budget)
+	if err := ctx.Err(); err != nil {
+		return rep, nil, err
+	}
+	if errors.Is(err, ErrBudget) {
+		return rep, nil, err
+	}
 	if errors.Is(err, ErrEncrypted) {
 		rep.Encrypted = true
 		rep.addIssue("PDF is encrypted")
@@ -58,7 +69,10 @@ func check(pdf []byte) (Report, *scannedPDF, error) {
 	// The file is damaged. Scan the body before reporting that it needs repair
 	// so damaged encrypted or signed PDFs are still refused rather than offered
 	// for repair.
-	sp, scanErr := scanPDF(pdf)
+	sp, scanErr := scanPDF(ctx, pdf, budget)
+	if err := ctx.Err(); err != nil {
+		return rep, nil, err
+	}
 	if errors.Is(scanErr, ErrEncrypted) {
 		rep.Encrypted = true
 		rep.addIssue("PDF is encrypted")
@@ -72,6 +86,9 @@ func check(pdf []byte) (Report, *scannedPDF, error) {
 		return rep, nil, ErrSigned
 	}
 
+	if scanErr != nil {
+		return rep, nil, scanErr
+	}
 	rep.NeedsRepair = true
 	rep.addIssue(issue)
 	if sp != nil {
@@ -92,39 +109,20 @@ func check(pdf []byte) (Report, *scannedPDF, error) {
 // signatures (ErrSigned), and files that cannot be reconstructed safely
 // (ErrUnrepairable) are refused without rewriting.
 func Repair(pdf []byte) ([]byte, Report, error) {
-	rep, sp, err := check(pdf)
+	return RepairContext(context.Background(), pdf)
+}
+
+// RepairContext checks and repairs an upload within the request's lifetime.
+func RepairContext(ctx context.Context, pdf []byte) ([]byte, Report, error) {
+	budget := newBudget()
+	rep, sp, err := check(ctx, pdf, &budget)
 	if err != nil {
 		return nil, rep, err
 	}
 	if !rep.NeedsRepair {
 		return bytes.Clone(pdf), rep, nil
 	}
-	if sp == nil {
-		var scanErr error
-		sp, scanErr = scanPDF(pdf)
-		if errors.Is(scanErr, ErrEncrypted) {
-			rep.Encrypted = true
-			rep.NeedsRepair = false
-			rep.addIssue("PDF is encrypted")
-			rep.finalizeSummary()
-			return nil, rep, ErrEncrypted
-		}
-		if errors.Is(scanErr, ErrSigned) {
-			rep.Signed = true
-			rep.NeedsRepair = false
-			rep.addIssue("PDF contains an existing digital signature")
-			rep.finalizeSummary()
-			return nil, rep, ErrSigned
-		}
-		if scanErr != nil {
-			rep.NeedsRepair = false
-			rep.addIssue(scanErr.Error())
-			rep.finalizeSummary()
-			return nil, rep, scanErr
-		}
-	}
-
-	out, pageCount, issues, actions, err := reconstruct(sp)
+	out, pageCount, issues, actions, err := reconstruct(ctx, sp, &budget)
 	if err != nil {
 		rep.NeedsRepair = false
 		for _, msg := range issues {
@@ -146,4 +144,18 @@ func Repair(pdf []byte) ([]byte, Report, error) {
 	rep.RepairedSHA256 = sha256Hex(out)
 	rep.finalizeSummary()
 	return out, rep, nil
+}
+
+// Charge each pass over recovered indirect objects and each xref section, including
+// validation of rewritten candidates, to the same per-upload allowance.
+type workBudget struct{ remaining int }
+
+func newBudget() workBudget { return workBudget{remaining: maxObjectVisits} }
+
+func (b *workBudget) visit(n int) error {
+	if n > b.remaining {
+		return ErrBudget
+	}
+	b.remaining -= n
+	return nil
 }

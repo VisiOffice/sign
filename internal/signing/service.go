@@ -120,7 +120,11 @@ func requestEvidence(r *http.Request) evidence {
 	if peer, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {
 		ip = peer.Addr().String()
 	}
-	return evidence{ip, r.UserAgent()}
+	agent := r.UserAgent()
+	if len(agent) > 512 {
+		agent = agent[:512]
+	}
+	return evidence{ip, strings.ToValidUTF8(agent, "")}
 }
 
 func (s *Service) record(ctx context.Context, tx *store.Tx, eid, sid string, action audit.Action, req evidence, meta map[string]any) error {
@@ -135,17 +139,17 @@ func (s *Service) record(ctx context.Context, tx *store.Tx, eid, sid string, act
 // All mutations and authorization reads serialize on the same envelope row as
 // envelope.MarkSigned, send, self-sign and void. SQLite uses BEGIN IMMEDIATE.
 type envelopeState struct {
-	id, org, title, message, status, order, orgName, key, sha string
-	sender                                                    mail.Address
-	pages, interval, maximum                                  int
-	emailCode                                                 bool
-	expires, voided                                           *time.Time
-	voidReason                                                string
+	id, org, creator, title, message, status, order, orgName, key, sha string
+	sender                                                             mail.Address
+	pages, interval, maximum                                           int
+	emailCode                                                          bool
+	expires, voided                                                    *time.Time
+	voidReason                                                         string
 }
 
 func load(ctx context.Context, tx *store.Tx, id string) (envelopeState, error) {
 	var e envelopeState
-	q := `SELECT e.id,e.org_id,e.title,e.message,e.status,e.signing_order,o.name,
+	q := `SELECT e.id,e.org_id,e.created_by,e.title,e.message,e.status,e.signing_order,o.name,
 		v.blob_key,v.sha256,v.page_count,e.reminder_interval_days,e.reminder_max,e.email_code_required,
 		e.expires_at,e.voided_at,coalesce(e.void_reason,''),coalesce(u.display_name,(SELECT k.name FROM api_keys k WHERE k.id=e.created_by),''),coalesce(u.email,'')
 		FROM envelopes e JOIN document_versions v ON v.id=e.document_version_id
@@ -155,7 +159,7 @@ func load(ctx context.Context, tx *store.Tx, id string) (envelopeState, error) {
 	if tx.Dialect() == store.Postgres {
 		q += " FOR UPDATE OF e"
 	}
-	err := tx.QueryRowContext(ctx, q, id).Scan(&e.id, &e.org, &e.title, &e.message, &e.status, &e.order, &e.orgName, &e.key, &e.sha, &e.pages, &e.interval, &e.maximum, &e.emailCode, &e.expires, &e.voided, &e.voidReason, &e.sender.Name, &e.sender.Email)
+	err := tx.QueryRowContext(ctx, q, id).Scan(&e.id, &e.org, &e.creator, &e.title, &e.message, &e.status, &e.order, &e.orgName, &e.key, &e.sha, &e.pages, &e.interval, &e.maximum, &e.emailCode, &e.expires, &e.voided, &e.voidReason, &e.sender.Name, &e.sender.Email)
 	return e, err
 }
 

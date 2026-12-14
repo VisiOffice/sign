@@ -48,6 +48,7 @@ export function PdfDocumentViewer({
 }: PdfDocumentViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [containerWidth, setContainerWidth] = useState<number>(740)
+  const [visiblePages, setVisiblePages] = useState<Set<number>>(() => new Set())
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState<boolean>(false)
@@ -97,6 +98,28 @@ export function PdfDocumentViewer({
     }
   }, [pdfBytes, onPageCount])
 
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container || !pdfDoc) return
+    let root = container.parentElement
+    while (root && !(root.scrollHeight > root.clientHeight && /auto|scroll/.test(getComputedStyle(root).overflowY))) {
+      root = root.parentElement
+    }
+    const observer = new IntersectionObserver((entries) => {
+      setVisiblePages(previous => {
+        const next = new Set(previous)
+        for (const { target, isIntersecting } of entries) {
+          const page = Number((target as HTMLElement).dataset.pdfPage)
+          if (isIntersecting) next.add(page)
+          else next.delete(page)
+        }
+        return next
+      })
+    }, { root, rootMargin: '600px 0px' })
+    for (const frame of container.querySelectorAll('[data-pdf-page]')) observer.observe(frame)
+    return () => observer.disconnect()
+  }, [pdfDoc])
+
   const targetBaseWidth = Math.min(Math.max(containerWidth - 16, 260), 820)
   const targetWidth = Math.round(targetBaseWidth * zoom)
 
@@ -116,6 +139,7 @@ export function PdfDocumentViewer({
           <PdfPageCanvas
             key={`${pdfDoc.fingerprints[0] ?? 'doc'}-${pageNumber}`}
             pdfDoc={pdfDoc}
+            visible={visiblePages.has(pageNumber)}
             pageNumber={pageNumber}
             targetWidth={targetWidth}
             onPlaceAtCenter={onPlaceAtCenter}
@@ -130,6 +154,7 @@ export function PdfDocumentViewer({
 
 interface PdfPageCanvasProps {
   pdfDoc: PDFDocumentProxy
+  visible: boolean
   pageNumber: number
   targetWidth: number
   onPlaceAtCenter?: (page: number) => void
@@ -140,6 +165,7 @@ interface PdfPageCanvasProps {
 
 function PdfPageCanvas({
   pdfDoc,
+  visible,
   pageNumber,
   targetWidth,
   onPlaceAtCenter,
@@ -149,12 +175,22 @@ function PdfPageCanvas({
 }: PdfPageCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const frameRef = useRef<HTMLDivElement | null>(null)
-  const [size, setSize] = useState<{ width: number; height: number }>({
-    width: targetWidth,
-    height: Math.round(targetWidth * (792 / 612)),
-  })
+  const [ratio, setRatio] = useState(792 / 612)
+  const size = { width: targetWidth, height: Math.round(targetWidth * ratio) }
+
+  // Page geometry is cheap and stays mounted for field placement and scroll-to-field.
+  useEffect(() => {
+    let cancelled = false
+    void pdfDoc.getPage(pageNumber).then((page) => {
+      const viewport = page.getViewport({ scale: 1 })
+      if (!cancelled) setRatio(viewport.height / viewport.width)
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [pdfDoc, pageNumber])
 
   useEffect(() => {
+    const canvas = canvasRef.current
+    if (!visible || !canvas) return
     let cancelled = false
     let activeRender: { cancel: () => void; promise: Promise<void> } | null = null
 
@@ -169,10 +205,6 @@ function PdfPageCanvas({
 
         const width = Math.round(viewport.width)
         const height = Math.round(viewport.height)
-        setSize({ width, height })
-
-        const canvas = canvasRef.current
-        if (!canvas) return
         canvas.width = Math.round(viewport.width * dpr)
         canvas.height = Math.round(viewport.height * dpr)
         canvas.style.width = `${width}px`
@@ -198,8 +230,9 @@ function PdfPageCanvas({
     return () => {
       cancelled = true
       activeRender?.cancel()
+      canvas.width = canvas.height = 0
     }
-  }, [pdfDoc, pageNumber, targetWidth])
+  }, [pdfDoc, pageNumber, targetWidth, visible])
 
   const getNormalizedPoint = (clientX: number, clientY: number) => {
     const rect = frameRef.current?.getBoundingClientRect()
@@ -243,7 +276,7 @@ function PdfPageCanvas({
             : undefined
         }
       >
-        <canvas ref={canvasRef} className="block" />
+        {visible && <canvas ref={canvasRef} className="block" />}
         <div className="absolute inset-0">
           {renderOverlay?.({
             pageNumber,

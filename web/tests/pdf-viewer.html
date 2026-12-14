@@ -1,0 +1,63 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>PDF viewer window regression</title>
+<div id="viewer"></div>
+<output id="result">Running</output>
+<script type="module">
+  import React from 'react'
+  import { createRoot } from 'react-dom/client'
+  import { PdfDocumentViewer } from '../src/components/pdf/PdfDocumentViewer.tsx'
+  import '../src/styles/index.css'
+
+  // Generate a mixed-size document so off-screen layout cannot assume Letter.
+  function documentBytes(pages) {
+    const kids = Array.from({ length: pages }, (_, i) => (i + 3) + ' 0 R')
+    const objects = [
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [' + kids.join(' ') + '] /Count ' + pages + ' >>',
+      ...kids.map((_, i) => '<< /Type /Page /Parent 2 0 R /Resources << >> /MediaBox [0 0 600 ' + (i % 2 ? 400 : 800) + '] >>'),
+    ]
+    let pdf = '%PDF-1.4\n'
+    const offsets = []
+    objects.forEach((value, i) => {
+      offsets.push(pdf.length)
+      pdf += (i + 1) + ' 0 obj\n' + value + '\nendobj\n'
+    })
+    const xref = pdf.length
+    pdf += 'xref\n0 ' + (objects.length + 1) + '\n0000000000 65535 f \n'
+    for (const offset of offsets) pdf += String(offset).padStart(10, '0') + ' 00000 n \n'
+    pdf += 'trailer\n<< /Root 1 0 R /Size ' + (objects.length + 1) + ' >>\nstartxref\n' + xref + '\n%%EOF'
+    return new TextEncoder().encode(pdf)
+  }
+
+  async function until(check, message) {
+    const end = performance.now() + 15000
+    while (!check()) {
+      if (performance.now() > end) throw Error(message)
+      await new Promise(resolve => setTimeout(resolve, 30))
+    }
+  }
+
+  async function test() {
+    createRoot(document.querySelector('#viewer')).render(React.createElement(PdfDocumentViewer, {
+      pdfBytes: documentBytes(20),
+      renderPageOverlay: ({ pageNumber, height }) => React.createElement('span', { 'data-height': height }, 'Field ' + pageNumber),
+    }))
+    const frame = n => document.querySelector('[data-pdf-page="' + n + '"]')
+    await until(() => frame(1)?.querySelector('canvas')?.width && frame(20), 'First page failed to render')
+    const first = frame(1).querySelector('canvas')
+    await until(() => Math.abs(frame(20).clientWidth * 2 / 3 - frame(20).clientHeight) <= 1, 'Wrong off-screen geometry')
+    if (frame(20).querySelector('canvas')) throw Error('Allocated a canvas for an off-screen page')
+    const height = frame(20).clientHeight
+    frame(20).scrollIntoView()
+    await until(() => frame(20).querySelector('canvas')?.width && !frame(1).querySelector('canvas'), 'Canvas window did not move')
+    if (first.width || first.height) throw Error('Off-screen canvas backing store was retained')
+    if (height !== frame(20).clientHeight || Number(frame(20).querySelector('[data-height]').dataset.height) !== height) {
+      throw Error('Field overlay moved when the page was rendered')
+    }
+    frame(1).scrollIntoView()
+    await until(() => frame(1).querySelector('canvas')?.width && !frame(20).querySelector('canvas'), 'First page did not render again')
+  }
+  test().then(() => { document.querySelector('#result').textContent = 'PASS' })
+    .catch(error => { document.querySelector('#result').textContent = 'FAIL ' + error.message })
+</script>

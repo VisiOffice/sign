@@ -49,12 +49,34 @@ func TestGoAPI(t *testing.T) {
 			}
 		}
 
+		member := actor.Actor{OrgID: "org", Via: actor.ViaSession, UserID: "another", Role: "member"}
+		if _, err := f.s.IssueLink(ctx, member, "env", "one"); err == nil {
+			t.Error("member obtained another sender's signing link")
+		}
+		if _, err := f.s.Remind(ctx, member, "env", "two"); err != nil {
+			t.Fatal(err)
+		}
+		events, err := audit.NewSQLStore(db).List(ctx, "env")
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := events[len(events)-1]
+		if last.Actor != (audit.Actor{Kind: audit.ActorSender, ID: member.UserID}) || last.Metadata["signer_id"] != "two" {
+			t.Error("incorrect member reminder attribution")
+		}
+		for _, role := range []string{"owner", "admin"} {
+			manager := member
+			manager.Role = role
+			if _, err = f.s.IssueLink(ctx, manager, "env", "one"); err != nil {
+				t.Fatal(err)
+			}
+		}
 		// Both parallel signers are reminded; the outbox holds no usable link.
 		n, err := f.s.Remind(ctx, key, "env", "")
 		if err != nil || n != 2 {
 			t.Fatal(n, err)
 		}
-		f.count(2, "SELECT count(*) FROM mail_outbox WHERE kind=?", mail.KindReminder)
+		f.count(3, "SELECT count(*) FROM mail_outbox WHERE kind=?", mail.KindReminder)
 		emailed := f.deliver(mail.KindReminder, "one")
 		if n, err := f.s.Remind(ctx, key, "env", "two"); err != nil || n != 1 {
 			t.Fatal(n, err)
@@ -75,9 +97,14 @@ func TestGoAPI(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.open(emailed, false)
-		events, err := audit.NewSQLStore(db).List(ctx, "env")
+		events, err = audit.NewSQLStore(db).List(ctx, "env")
 		if err != nil || events[len(events)-1].IP != "198.51.100.7" || events[len(events)-1].Metadata["purpose"] != "copy" {
 			t.Fatal("link issue not attributed to the caller's IP", err)
+		}
+
+		last = events[len(events)-1]
+		if last.Actor != (audit.Actor{Kind: audit.ActorAPI, ID: key.KeyID}) || last.Metadata["signer_id"] != "one" {
+			t.Error("incorrect link issuer or recipient")
 		}
 
 		// An embedded session uses a partitioned, cross-site cookie; a plain one does not.

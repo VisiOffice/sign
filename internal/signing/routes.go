@@ -127,10 +127,8 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	var a session
 	var v view
-	err := s.withSession(r, true, func(tx *store.Tx, active *session) error {
-		a = *active
+	err := s.withSession(r, true, func(tx *store.Tx, a *session) error {
 		if a.accepted == nil {
 			return &problem{409, "consent_required", "Accept the consent text before signing."}
 		}
@@ -142,30 +140,29 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 		if len(req.Fields) != len(v.Fields) {
 			return bad
 		}
-		// MarkSigned atomically validates ownership, uniqueness and values. The
-		// corresponding signer.signed event hashes the same accepted consent.
-		return s.record(ctx, tx, a.e.id, a.p.id, audit.ActionSignerVerified, requestEvidence(r), map[string]any{"operation": "authorize_signature", "consent_sha256": hash(a.consent)})
-	})
-	if err == nil {
-		err = s.envelopes.MarkSigned(ctx, a.e.id, a.p.id, a.consent, req.Fields...)
-		if err != nil && strings.Contains(err.Error(), "signing authorization expired") {
-			err = invalid
+		authorize := func() error {
+			return s.record(ctx, tx, a.e.id, a.p.id, audit.ActionSignerVerified, requestEvidence(r), map[string]any{
+				"operation": "authorize_signature", "consent_sha256": hash(a.consent),
+			})
 		}
-	}
-	if err == nil {
-		// Read back the immutable values and signature time, including image-only fields.
-		err = s.db.InTx(ctx, func(tx *store.Tx) error {
-			var err error
-			v, err = a.view(ctx, tx)
-			if err != nil {
-				return err
+		if err := envelope.MarkSignedInTx(ctx, tx, a.e.id, a.p.id, a.consent, req.Fields, authorize); err != nil {
+			if strings.Contains(err.Error(), "signing authorization expired") {
+				return invalid
 			}
-			return tx.QueryRowContext(ctx, "SELECT signed_at FROM signers WHERE id=?", a.p.id).Scan(&v.Completed)
-		})
+			return err
+		}
+		v, err = a.view(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, "SELECT signed_at FROM signers WHERE id=?", a.p.id).Scan(&v.Completed); err != nil {
+			return err
+		}
 		v.Status = "completed"
 		v.Signer.Status = "signed"
 		v.Signer.SignedAt = v.Completed
-	}
+		return nil
+	})
 	respond(w, v, err)
 }
 

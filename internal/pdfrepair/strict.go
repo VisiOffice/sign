@@ -187,7 +187,7 @@ func hasValidHeaderAtStart(src []byte) bool {
 // strictCheck mirrors internal/pdfsign's strict structural rules plus
 // encryption and digital signature detection. It returns:
 //   - pageCount, issue message (empty if sound), or a sentinel error (ErrEncrypted/ErrSigned).
-func strictCheck(pdf []byte) (int, string, error) {
+func strictCheck(ctx context.Context, pdf []byte, budget *workBudget) (int, string, error) {
 	if !hasValidHeaderAtStart(pdf) {
 		if idx := bytes.Index(pdf, []byte("%PDF-")); idx > 0 {
 			return 0, fmt.Sprintf("leading %d junk bytes before %%PDF- header", idx), nil
@@ -223,13 +223,19 @@ func strictCheck(pdf []byte) (int, string, error) {
 	d.prev = int(n)
 	seen := map[int]bool{}
 	for at := d.prev; ; {
+		if err := ctx.Err(); err != nil {
+			return 0, "", err
+		}
+		if len(seen) >= maxRevisionCandidates {
+			return 0, "", ErrBudget
+		}
 		if at <= 0 || at >= len(pdf) || seen[at] {
 			return 0, "invalid cross-reference offset or cycle in xref chain", nil
 		}
 		seen[at] = true
-		meta, entries, stream, err := d.section(at)
-		if errors.Is(err, ErrEncrypted) {
-			return 0, "", ErrEncrypted
+		meta, entries, stream, err := d.section(at, budget)
+		if errors.Is(err, ErrBudget) || errors.Is(err, ErrEncrypted) {
+			return 0, "", err
 		}
 		if err != nil {
 			return 0, "corrupt or truncated cross-reference section", nil
@@ -248,9 +254,9 @@ func strictCheck(pdf []byte) (int, string, error) {
 				return 0, "invalid hybrid /XRefStm offset", nil
 			}
 			seen[int(offset)] = true
-			_, more, isStream, err := d.section(int(offset))
-			if errors.Is(err, ErrEncrypted) {
-				return 0, "", ErrEncrypted
+			_, more, isStream, err := d.section(int(offset), budget)
+			if errors.Is(err, ErrBudget) || errors.Is(err, ErrEncrypted) {
+				return 0, "", err
 			}
 			if err != nil || !isStream {
 				return 0, "corrupt hybrid /XRefStm section", nil
@@ -328,7 +334,7 @@ func strictCheck(pdf []byte) (int, string, error) {
 	}
 
 	// Check pdfcpu compatibility (matching internal/pdfsign/seal and internal/envelope).
-	if err := checkPDFCPUCompat(pdf); err != nil {
+	if err := checkPDFCPUCompat(ctx, pdf); err != nil {
 		if errors.Is(err, ErrEncrypted) || errors.Is(err, ErrSigned) {
 			return 0, "", err
 		}
@@ -338,8 +344,7 @@ func strictCheck(pdf []byte) (int, string, error) {
 	return pageCount, "", nil
 }
 
-func checkPDFCPUCompat(pdf []byte) error {
-	ctx := context.Background()
+func checkPDFCPUCompat(ctx context.Context, pdf []byte) error {
 
 	// 1. Strict read matching internal/pdfsign/seal.openRevision.
 	strictConf := model.NewStatelessConfiguration()
@@ -409,7 +414,7 @@ func checkPDFCPUCompat(pdf []byte) error {
 	return nil
 }
 
-func (d *strictDoc) section(at int) (types.Dict, map[int]xentry, bool, error) {
+func (d *strictDoc) section(at int, budget *workBudget) (types.Dict, map[int]xentry, bool, error) {
 	entries := map[int]xentry{}
 	if !strings.HasPrefix(d.src[at:], "xref") {
 		_, s, err := d.readIndirect(at)
@@ -427,7 +432,7 @@ func (d *strictDoc) section(at int) (types.Dict, map[int]xentry, bool, error) {
 		if err != nil {
 			return nil, nil, true, err
 		}
-		err = readXRefStream(meta, raw, entries)
+		err = readXRefStream(meta, raw, entries, budget)
 		return meta, entries, true, err
 	}
 	c := cursor(d.src[at:])
@@ -443,6 +448,9 @@ func (d *strictDoc) section(at int) (types.Dict, map[int]xentry, bool, error) {
 		count, valid := c.uint()
 		if !ok || !valid || count > math.MaxInt32-start || count > maxXRefEntries-len(entries) {
 			return nil, nil, false, errStrictDamaged
+		}
+		if err := budget.visit(count); err != nil {
+			return nil, nil, false, err
 		}
 		for id := start; id < start+count; id++ {
 			p, ok := c.uint()
@@ -475,7 +483,7 @@ func (d *strictDoc) section(at int) (types.Dict, map[int]xentry, bool, error) {
 	return meta, entries, false, nil
 }
 
-func readXRefStream(meta types.Dict, raw string, entries map[int]xentry) error {
+func readXRefStream(meta types.Dict, raw string, entries map[int]xentry, budget *workBudget) error {
 	limits := model.DefaultResourceLimits()
 	limits.MaxXRefEntries = min(len(raw), maxXRefEntries)
 	limits.MaxObjectCount = math.MaxInt32 - 1
@@ -497,6 +505,9 @@ func readXRefStream(meta types.Dict, raw string, entries map[int]xentry) error {
 	}
 	if stride == 0 || len(raw)%stride != 0 || len(raw)/stride != len(x.Objects) {
 		return errStrictDamaged
+	}
+	if err := budget.visit(len(x.Objects)); err != nil {
+		return err
 	}
 	for _, id := range x.Objects {
 		var fields [3]int

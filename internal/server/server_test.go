@@ -74,12 +74,13 @@ func (s *syncBuffer) lines(t *testing.T) []map[string]any {
 
 // app is the real server, on SQLite in a temp dir, behind an httptest listener.
 type app struct {
-	t      *testing.T
-	base   string
-	db     *store.DB
-	auth   *auth.Auth
-	client *http.Client
-	logs   *syncBuffer
+	signingPage signingSession
+	t           *testing.T
+	base        string
+	db          *store.DB
+	auth        *auth.Auth
+	client      *http.Client
+	logs        *syncBuffer
 
 	queue     *jobs.Queue
 	mail      *mail.MemoryTransport
@@ -233,6 +234,9 @@ func (a *app) do(method, path, contentType string, body []byte, header ...string
 	}
 	if body == nil {
 		req.Body = http.NoBody
+	}
+	if strings.HasPrefix(path, "/api/sign/") {
+		a.signingPage.bind(req)
 	}
 	req.Header.Set("Origin", a.base)
 	if contentType != "" {
