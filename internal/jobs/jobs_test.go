@@ -313,9 +313,11 @@ func TestFutureRunAtWaits(t *testing.T) {
 		var calls atomic.Int32
 		_ = q.Register("later", func(ctx context.Context, j jobs.Job) error { calls.Add(1); return nil })
 		start(t, q)
-		id, _ := q.Enqueue(context.Background(), "later", nil, jobs.EnqueueOptions{RunAt: time.Now().Add(300 * time.Millisecond)})
-		time.Sleep(100 * time.Millisecond)
-		if calls.Load() != 0 {
+		runAt := time.Now().Add(time.Second)
+		id, _ := q.Enqueue(context.Background(), "later", nil, jobs.EnqueueOptions{RunAt: runAt})
+		time.Sleep(200 * time.Millisecond)
+		// Only meaningful while run_at is still ahead: a loaded machine can be slower than that.
+		if ran, now := calls.Load(), time.Now(); ran != 0 && now.Before(runAt) {
 			t.Fatal("job ran before run_at")
 		}
 		waitStatus(t, db, id, done)
