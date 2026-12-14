@@ -1,5 +1,12 @@
 .gocache
 .git
+.github
 data
 web/node_modules
+# Built in the image; a local build must not leak stale assets into it.
+web/dist
 *.db
+*.db-wal
+*.db-shm
+.env
+visisign.toml

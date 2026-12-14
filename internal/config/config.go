@@ -307,8 +307,8 @@ func (c *Config) Validate() error {
 	var errs []error
 	bad := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 
-	if u, err := url.Parse(c.BaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		bad("base_url must be an absolute http(s) URL, e.g. https://sign.example.com")
+	if u, err := url.Parse(c.BaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" {
+		bad("base_url must be an absolute http(s) URL with no path, e.g. https://sign.example.com")
 	}
 	if c.Addr == "" {
 		bad("addr must be set, e.g. :8080")

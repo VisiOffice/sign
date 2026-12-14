@@ -77,6 +77,11 @@ type app struct {
 	auth   *auth.Auth
 	client *http.Client
 	logs   *syncBuffer
+
+	queue     *jobs.Queue
+	mail      *mail.MemoryTransport
+	signer    *signing.Service
+	envelopes *envelope.Service
 }
 
 func newApp(t *testing.T) *app {
@@ -101,7 +106,7 @@ func newAppOn(t *testing.T, db *store.DB) *app {
 		t.Fatal(err)
 	}
 	files := blob.Tracked(disk, "disk", store.BlobRegistry{DB: db})
-	queue := jobs.New(db, jobs.Options{Logger: logger})
+	queue := jobs.New(db, jobs.Options{Logger: logger, PollInterval: 10 * time.Millisecond, BaseBackoff: 50 * time.Millisecond})
 	transport := mail.NewMemoryTransport()
 	envelopes := envelope.New(db, files)
 	signer, err := signing.New(db, files, base, transport)
@@ -138,16 +143,51 @@ func newAppOn(t *testing.T, db *store.DB) *app {
 	srv.Start()
 	t.Cleanup(srv.Close)
 
+	return &app{t: t, base: base, db: db, auth: a, client: newBrowserClient(t), logs: logs,
+		queue: queue, mail: transport, signer: signer, envelopes: envelopes}
+}
+
+// newBrowserClient is a client with its own cookie jar that, like a browser, does not follow
+// redirects for the caller and treats http://127.0.0.1 as a secure context (browsers send
+// Secure and __Host- cookies to localhost over plain http; net/http/cookiejar does not).
+func newBrowserClient(t *testing.T) *http.Client {
+	t.Helper()
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := &http.Client{
-		Jar:           jar,
-		Timeout:       10 * time.Second,
+	return &http.Client{
+		Jar:           localhostSecureJar{jar},
+		Timeout:       30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	return &app{t: t, base: base, db: db, auth: a, client: client, logs: logs}
+}
+
+type localhostSecureJar struct{ http.CookieJar }
+
+func (j localhostSecureJar) secure(u *url.URL) *url.URL {
+	if u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost") {
+		c := *u
+		c.Scheme = "https"
+		return &c
+	}
+	return u
+}
+
+func (j localhostSecureJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
+	j.CookieJar.SetCookies(j.secure(u), cookies)
+}
+
+func (j localhostSecureJar) Cookies(u *url.URL) []*http.Cookie {
+	return j.CookieJar.Cookies(j.secure(u))
+}
+
+// browser returns a view of the same app with a fresh browser (its own cookies): a signer
+// opening their link elsewhere.
+func (a *app) browser() *app {
+	b := *a
+	b.client = newBrowserClient(a.t)
+	return &b
 }
 
 // do sends a same-origin request (Origin set, as a browser does) and returns the response

@@ -43,7 +43,7 @@ jobs:
       - run: pnpm lint
       - run: pnpm build
 
-  # The database, job queue and file-record tests again, against a real Postgres.
+  # The database, job queue, file-record and end-to-end tests again, against a real Postgres.
   postgres:
     runs-on: ubuntu-latest
     services:
@@ -67,10 +67,21 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - run: go test -race ./internal/store/... ./internal/jobs/... ./internal/blob/...
+      # internal/server holds the end-to-end flows (send, sign, decline, void, remind, finalize).
+      - run: go test -race ./internal/store/... ./internal/jobs/... ./internal/blob/... ./internal/server/...
 
   docker:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t visisign:ci .
+      - run: docker build -t visisign:ci --build-arg VERSION=ci .
+      - name: Smoke test the image
+        run: |
+          docker run -d --name visisign -p 8080:8080 visisign:ci
+          trap 'docker logs visisign; docker rm -f visisign >/dev/null' EXIT
+          for i in $(seq 1 30); do curl -fsS http://localhost:8080/up && break; sleep 1; done
+          curl -fsS http://localhost:8080/up | grep -q '"version":"ci"'
+          # / is the embedded web app, not the "web app not built" placeholder.
+          curl -fsS http://localhost:8080/ | grep -q '<script type="module"'
+          curl -fsS http://localhost:8080/ | grep -q '<title>VisiSign</title>'
+          docker logs visisign 2>&1 | grep -q 'first-run setup:'

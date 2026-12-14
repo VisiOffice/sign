@@ -23,11 +23,10 @@ Other commands: `visisign migrate` (apply migrations and exit), `visisign user c
 
 ### Docker
 
-The image is built `FROM scratch`: one static binary and the CA certificates. Build the web app
-first, because the image embeds `web/dist`:
+The image is built `FROM scratch`: one static binary (with the web app embedded) and the CA
+certificates. The build compiles the web app itself in a Node stage, so you need only Docker:
 
 ```sh
-(cd web && pnpm install && pnpm build)
 docker build -t visisign --build-arg VERSION=$(git describe --tags --always) .
 docker run -d --name visisign -p 8080:8080 \
   -v visisign-data:/data \
@@ -38,14 +37,21 @@ docker run -d --name visisign -p 8080:8080 \
 ```
 
 The container runs as an unprivileged user (65532) and keeps everything under the `/data`
-volume. Mount a settings file with `-v ./visisign.toml:/visisign.toml:ro` (the working directory
-is `/`), or pass `--config` after the image name: `visisign serve --config /etc/visisign.toml`.
+volume (the defaults already put the database at `/data/visisign.db` and files in `/data/files`,
+so the two variables above only make that explicit). Read the setup link from
+`docker logs visisign` (see below). To try it on your own machine, use
+`-e VISISIGN_BASE_URL=http://localhost:8080` and open that address. Mount a settings file with
+`-v ./visisign.toml:/visisign.toml:ro` (the working directory is `/`), or pass `--config` after
+the image name: `visisign serve --config /etc/visisign.toml`.
 
 ### Behind a reverse proxy
 
 Put VisiSign behind a TLS-terminating proxy (Caddy, nginx, Traefik, a load balancer) and set
 `base_url` to the public `https://` address. VisiSign needs a host name, not an IP address, for
-passkeys, and https everywhere except `http://localhost`.
+passkeys, and https everywhere except `http://localhost` and `http://127.0.0.1`: with any other
+`http://` base_url VisiSign refuses to start (session and signer cookies are `Secure`). The
+base_url is an origin only; a path such as `https://example.com/visisign` is refused, because
+VisiSign serves from the root of its host.
 
 By default the client IP (used in rate limits, sessions and the audit trail) is the proxy's
 address. To use the `X-Forwarded-For` header your proxy sets, list the proxy's addresses:
@@ -108,7 +114,9 @@ visisign user create --email new@example.com --name "New Admin" --org "Example L
 Without `mail.smtp_host` VisiSign does not send email: each message is logged (recipient and
 subject only, never the body or its links), emailed sign-in links are turned off, and invite
 links are shown to the admin instead. Signing requests need mail, so configure it before you
-send documents to anyone.
+send documents to anyone. (Without mail, the API can still hand you a signer's link:
+`POST /api/envelopes/{id}/signers/{signer_id}/link`. A new link replaces the signer's previous
+one, including an emailed link not yet used.)
 
 Every email goes through an outbox in the database and is delivered by the job queue, with
 retries. Bodies of sent mail are deleted after 30 days; a daily job does this.

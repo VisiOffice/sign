@@ -170,3 +170,21 @@ func (s *syncBuffer) String() string {
 	defer s.mu.Unlock()
 	return s.buf.String()
 }
+
+// A base_url with a path, query or user info passes nothing else: every route is served from
+// the root and signing links are built on the origin. serve must refuse it as a settings
+// problem, before it touches the database, not fail later inside a package.
+func TestServeRefusesBaseURLWithPath(t *testing.T) {
+	for _, base := range []string{"https://example.com/visisign", "https://example.com/?x=1", "https://user@example.com"} {
+		var out bytes.Buffer
+		dir := t.TempDir()
+		env := []string{"VISISIGN_BASE_URL=" + base, "VISISIGN_DATABASE_URL=sqlite://" + filepath.Join(dir, "x.db")}
+		err := run(context.Background(), []string{"serve", "--addr", "127.0.0.1:0"}, &out, &out, env)
+		if err == nil || !strings.Contains(err.Error(), "base_url") {
+			t.Errorf("base_url %s: err = %v", base, err)
+		}
+		if _, statErr := os.Stat(filepath.Join(dir, "x.db")); statErr == nil {
+			t.Errorf("base_url %s: database created before the settings were refused", base)
+		}
+	}
+}
