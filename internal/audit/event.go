@@ -31,6 +31,7 @@ const (
 )
 
 var knownActions = map[Action]bool{
+	"envelope.imported":   true,
 	ActionEnvelopeCreated: true, ActionEnvelopeSent: true, ActionEnvelopeVoided: true,
 	ActionEnvelopeExpired: true, ActionEnvelopeCorrected: true, ActionEnvelopeFinalized: true,
 	ActionSignerViewed: true, ActionSignerVerified: true, ActionSignerConsent: true,

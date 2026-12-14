@@ -1,0 +1,246 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "manifest": {
+      "type": "object",
+      "properties": {
+        "format": {"const": "visisign-export/1"},
+        "source": {"type": "string", "minLength": 1},
+        "exported_at": {"type": "string", "format": "date-time"},
+        "counts": {
+          "type": "object",
+          "properties": {
+            "organizations": {"type": "integer", "minimum": 0},
+            "users": {"type": "integer", "minimum": 0},
+            "envelopes": {"type": "integer", "minimum": 0},
+            "audit": {"type": "integer", "minimum": 0},
+            "templates": {"type": "integer", "minimum": 0},
+            "api_keys": {"type": "integer", "minimum": 0},
+            "webhooks": {"type": "integer", "minimum": 0}
+          },
+          "required": ["organizations", "users", "envelopes", "audit", "templates", "api_keys", "webhooks"],
+          "additionalProperties": false
+        },
+        "files": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+      },
+      "required": ["format", "source", "exported_at", "counts", "files"],
+      "additionalProperties": false
+    },
+    "organizations": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "name": {"type": "string", "minLength": 1},
+        "slug": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"},
+        "created_at": {"type": "string", "format": "date-time"}
+      },
+      "required": ["id", "name", "slug", "created_at"],
+      "additionalProperties": false
+    },
+    "membership": {
+      "type": "object",
+      "properties": {
+        "org_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "role": {"enum": ["owner", "admin", "member"]}
+      },
+      "required": ["org_id", "role"],
+      "additionalProperties": false
+    },
+    "users": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "email": {"type": "string", "format": "email", "maxLength": 254},
+        "name": {"type": "string"},
+        "email_verified": {"type": "boolean"},
+        "created_at": {"type": "string", "format": "date-time"},
+        "memberships": {"type": "array", "items": {"$ref": "#/$defs/membership"}, "minItems": 1}
+      },
+      "required": ["id", "email", "name", "email_verified", "created_at", "memberships"],
+      "additionalProperties": false
+    },
+    "file": {
+      "type": "object",
+      "properties": {
+        "file": {"type": "string", "pattern": "^files/[0-9a-f]{64}\\.pdf$"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      },
+      "required": ["file", "sha256"],
+      "additionalProperties": false
+    },
+    "page": {
+      "type": "object",
+      "properties": {
+        "width": {"type": "number", "exclusiveMinimum": 0},
+        "height": {"type": "number", "exclusiveMinimum": 0}
+      },
+      "required": ["width", "height"],
+      "additionalProperties": false
+    },
+    "documents": {
+      "type": "object",
+      "properties": {
+        "original": {"$ref": "#/$defs/file"},
+        "page_sizes": {"type": "array", "items": {"$ref": "#/$defs/page"}, "minItems": 1},
+        "signed": {"$ref": "#/$defs/file"},
+        "certificate": {"$ref": "#/$defs/file"}
+      },
+      "required": ["original", "page_sizes"],
+      "additionalProperties": false
+    },
+    "rect": {
+      "type": "object",
+      "properties": {
+        "x": {"type": "number", "minimum": 0, "maximum": 1},
+        "y": {"type": "number", "minimum": 0, "maximum": 1},
+        "width": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+        "height": {"type": "number", "exclusiveMinimum": 0, "maximum": 1}
+      },
+      "required": ["x", "y", "width", "height"],
+      "additionalProperties": false
+    },
+    "signer": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "email": {"type": "string", "format": "email", "maxLength": 254},
+        "name": {"type": "string", "minLength": 1},
+        "status": {"enum": ["pending", "waiting", "viewed", "signed", "declined"]},
+        "role": {"type": "string"},
+        "signed_at": {"type": "string", "format": "date-time"},
+        "declined_at": {"type": "string", "format": "date-time"},
+        "viewed_at": {"type": "string", "format": "date-time"},
+        "ip": {"type": "string"},
+        "user_agent": {"type": "string"}
+      },
+      "required": ["id", "email", "name", "status"],
+      "additionalProperties": false
+    },
+    "field": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "type": {"enum": ["signature", "initials", "date", "text", "checkbox", "number", "email", "phone"]},
+        "page": {"type": "integer", "minimum": 1},
+        "rect": {"$ref": "#/$defs/rect"},
+        "required": {"type": "boolean"},
+        "label": {"type": "string"},
+        "value": {"type": "string"},
+        "signer_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "mapping_key": {"type": "string", "pattern": "^[a-z0-9_]{1,64}$"}
+      },
+      "required": ["id", "type", "page", "rect", "required"],
+      "additionalProperties": false
+    },
+    "template_field": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "type": {"enum": ["signature", "initials", "date", "text", "checkbox", "number", "email", "phone"]},
+        "page": {"type": "integer", "minimum": 1},
+        "rect": {"$ref": "#/$defs/rect"},
+        "required": {"type": "boolean"},
+        "label": {"type": "string"},
+        "value": {"type": "string"},
+        "role_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}
+      },
+      "required": ["id", "type", "page", "rect", "required", "role_id"],
+      "additionalProperties": false
+    },
+    "envelopes": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "org_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "created_by": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "title": {"type": "string", "minLength": 1},
+        "message": {"type": "string"},
+        "status": {"enum": ["draft", "sent", "completed", "declined", "voided", "expired"]},
+        "created_at": {"type": "string", "format": "date-time"},
+        "sent_at": {"type": "string", "format": "date-time"},
+        "completed_at": {"type": "string", "format": "date-time"},
+        "voided_at": {"type": "string", "format": "date-time"},
+        "signing_order": {"enum": ["parallel", "sequential"]},
+        "documents": {"$ref": "#/$defs/documents"},
+        "signers": {"type": "array", "items": {"$ref": "#/$defs/signer"}, "minItems": 0},
+        "fields": {"type": "array", "items": {"$ref": "#/$defs/field"}, "minItems": 0}
+      },
+      "required": ["id", "org_id", "title", "status", "created_at", "signing_order", "documents", "signers", "fields"],
+      "additionalProperties": false
+    },
+    "audit": {
+      "type": "object",
+      "properties": {
+        "envelope_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "time": {"type": "string", "format": "date-time"},
+        "actor": {},
+        "action": {"type": "string", "minLength": 1},
+        "event": {}
+      },
+      "required": ["envelope_id", "time", "actor", "action", "event"],
+      "additionalProperties": false
+    },
+    "role": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "name": {"type": "string", "minLength": 1}
+      },
+      "required": ["id", "name"],
+      "additionalProperties": false
+    },
+    "templates": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "org_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "created_by": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "name": {"type": "string", "minLength": 1},
+        "description": {"type": "string"},
+        "created_at": {"type": "string", "format": "date-time"},
+        "signing_order": {"enum": ["parallel", "sequential"]},
+        "documents": {"$ref": "#/$defs/documents"},
+        "roles": {"type": "array", "items": {"$ref": "#/$defs/role"}, "minItems": 0},
+        "fields": {"type": "array", "items": {"$ref": "#/$defs/template_field"}, "minItems": 0}
+      },
+      "required": ["id", "org_id", "name", "created_at", "signing_order", "documents", "roles", "fields"],
+      "additionalProperties": false
+    },
+    "api_keys": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "org_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "created_by": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "name": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "prefix": {"type": "string", "pattern": "^vsk_[0-9a-fA-F]{8}$"},
+        "last4": {"type": "string", "pattern": "^[0-9a-fA-F]{4}$"},
+        "created_at": {"type": "string", "format": "date-time"},
+        "last_used_at": {"type": "string", "format": "date-time"},
+        "revoked_at": {"type": "string", "format": "date-time"}
+      },
+      "required": ["id", "org_id", "name", "sha256", "created_at"],
+      "additionalProperties": false
+    },
+    "webhooks": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "org_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+        "url": {"type": "string", "minLength": 1},
+        "events": {
+          "type": "array",
+          "items": {
+            "enum": ["signature_request.sent", "signature_request.viewed", "signature_request.signed", "signature_request.declined", "signature_request.completed", "signature_request.expired", "signature_request.cancelled"]
+          },
+          "minItems": 0
+        },
+        "secret": {"type": "string", "minLength": 1},
+        "created_at": {"type": "string", "format": "date-time"}
+      },
+      "required": ["id", "org_id", "url", "events", "secret", "created_at"],
+      "additionalProperties": false
+    }
+  }
+}
