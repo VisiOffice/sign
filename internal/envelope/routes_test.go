@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
@@ -277,6 +278,37 @@ func TestUploads(t *testing.T) {
 			t.Fatal("expected encryption error")
 		}
 		f.uploadPDF("/api/documents", make([]byte, maxUpload+1), 413)
+	})
+}
+
+// A damaged PDF is rewritten once at upload; the rewrite is stored as the original and the
+// repair is recorded on the version. A sound PDF is stored byte for byte.
+func TestUploadRepairsDamagedPDF(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		f := setup(t, db)
+		sound := testPDF(t, false)
+		doc := decode[struct{ Document Document }](t, f.uploadPDF("/api/documents", sound, 201)).Document
+		if doc.Repair != nil || doc.SHA != digest(sound) {
+			t.Fatalf("sound PDF changed: repair=%v", doc.Repair)
+		}
+		// Point startxref at the wrong offset: readers that trust it cannot find the xref table.
+		i := bytes.LastIndex(sound, []byte("startxref"))
+		damaged := append(append([]byte{}, sound[:i]...), []byte("startxref\n12\n%%EOF\n")...)
+		doc = decode[struct{ Document Document }](t, f.uploadPDF("/api/documents", damaged, 201)).Document
+		if doc.Repair == nil || !doc.Repair.Repaired || doc.Repair.OriginalSHA256 != digest(damaged) || doc.Repair.RepairedSHA256 != doc.SHA {
+			t.Fatalf("repair = %+v, sha %s", doc.Repair, doc.SHA)
+		}
+		if doc.PageCount != 2 || doc.Sizes[1] != (pageSize{792, 612}) {
+			t.Fatalf("repaired pages %+v", doc.Sizes)
+		}
+		var report string
+		if err := db.QueryRowContext(t.Context(), "SELECT repair_report FROM document_versions WHERE id=?", doc.VersionID).Scan(&report); err != nil || !strings.Contains(report, `"repaired":true`) {
+			t.Fatal(report, err)
+		}
+		var none sql.NullString
+		if err := db.QueryRowContext(t.Context(), "SELECT repair_report FROM document_versions WHERE sha256=?", digest(sound)).Scan(&none); err != nil || none.Valid {
+			t.Fatal("sound upload has a repair report", none, err)
+		}
 	})
 }
 

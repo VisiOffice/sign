@@ -18,6 +18,7 @@ import (
 	"github.com/VisiOffice/sign/internal/blob"
 	"github.com/VisiOffice/sign/internal/httpx"
 	"github.com/VisiOffice/sign/internal/markdown"
+	"github.com/VisiOffice/sign/internal/pdfrepair"
 	"github.com/VisiOffice/sign/internal/store"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
@@ -42,6 +43,9 @@ type Document struct {
 	PageCount   int         `json:"page_count"`
 	Sizes       []pageSize  `json:"page_sizes"`
 	Suggestions []Placement `json:"suggested_fields"`
+	// Repair is set when the uploaded PDF was damaged and rewritten once at upload; the
+	// rewritten file is the original everyone signs.
+	Repair *pdfrepair.Report `json:"repair,omitempty"`
 }
 
 func dimensions(ctx context.Context, data []byte) ([]pageSize, error) {
@@ -213,6 +217,28 @@ func (s *Service) Upload(ctx context.Context, a actor.Actor, src Source) (Docume
 			d.Suggestions = append(d.Suggestions, Placement{ID: store.NewID(), Type: string(b.Kind), Role: b.Role, Label: b.Label, Page: b.Page, X: b.X, Y: b.Y, Width: b.W, Height: b.H, Required: true})
 		}
 	}
+	var repairReport any
+	if d.Kind == "pdf" {
+		// Signing appends an incremental update, which needs a structurally sound file, so a
+		// damaged upload is rewritten once, here, and that rewrite becomes the original.
+		out, r, err := pdfrepair.Repair(data)
+		switch {
+		case errors.Is(err, pdfrepair.ErrSigned):
+			// Already signed: rewriting would break those signatures, and signing on top
+			// appends an update without touching them. Stored as received if it is sound.
+		case errors.Is(err, pdfrepair.ErrEncrypted):
+			return d, ValidationError("encrypted PDFs are not supported")
+		case err != nil:
+			return d, ValidationError("this PDF is damaged and could not be repaired")
+		case r.Repaired:
+			data, d.Repair = out, &r
+			report, err := json.Marshal(r)
+			if err != nil {
+				return d, err
+			}
+			repairReport = string(report)
+		}
+	}
 	sizes, err := dimensions(ctx, data)
 	if err != nil {
 		return d, err
@@ -246,7 +272,7 @@ func (s *Service) Upload(ctx context.Context, a actor.Actor, src Source) (Docume
 		if _, err := tx.ExecContext(ctx, `INSERT INTO documents (id,org_id,title,source_kind,created_by,created_at) VALUES (?,?,?,?,?,?)`, d.ID, a.OrgID, d.Title, d.Kind, caller(a).ID, now); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO document_versions (id,document_id,blob_key,sha256,page_count,page_sizes,suggested_fields,markdown_source,created_at) VALUES (?,?,?,?,?,?,?,?,?)`, d.VersionID, d.ID, key, d.SHA, d.PageCount, string(dims), string(fields), source, now)
+		_, err := tx.ExecContext(ctx, `INSERT INTO document_versions (id,document_id,blob_key,sha256,page_count,page_sizes,suggested_fields,markdown_source,repair_report,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`, d.VersionID, d.ID, key, d.SHA, d.PageCount, string(dims), string(fields), source, repairReport, now)
 		return err
 	})
 	return d, err
