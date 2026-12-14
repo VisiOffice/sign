@@ -1,0 +1,212 @@
+{
+  "comment": "VisiSign audit chain test vectors (format v1). See internal/audit/FORMAT.md. Regenerate only with an intentional format change: go test ./internal/audit -run Golden -update",
+  "genesis": [
+    {
+      "envelope_id": "env-golden-0001",
+      "hash": "74b852f10b6e132641a6b06c84b5f25d524d27117bada5d409bdf251bacf01fe"
+    },
+    {
+      "envelope_id": "",
+      "hash": "64d4f42f90e6c3081353708251c18b51912c4bdb403cbc7c285af9838e925747"
+    },
+    {
+      "envelope_id": "é",
+      "hash": "7ce8ff91f7525a8582b0681960a37c4f675ff19fea74dc551b186a3f54153c9c"
+    }
+  ],
+  "events": [
+    {
+      "name": "created, nil metadata",
+      "event": {
+        "id": "0193c1a0-0000-7000-8000-000000000001",
+        "envelope_id": "env-golden-0001",
+        "seq": 1,
+        "action": "envelope.created",
+        "actor": {
+          "kind": "sender",
+          "id": "user-1"
+        },
+        "occurred_at": "2026-12-13T15:04:05.006Z",
+        "ip": "192.0.2.10",
+        "user_agent": "Mozilla/5.0 (X11; Linux x86_64)",
+        "metadata": null,
+        "prev_hash": "74b852f10b6e132641a6b06c84b5f25d524d27117bada5d409bdf251bacf01fe",
+        "hash": "a85787ebf25d117094c04e459a415a9aabfb3d07126e31c1ba758eeae74c8653"
+      },
+      "canonical": "{\"action\":\"envelope.created\",\"actor\":{\"id\":\"user-1\",\"kind\":\"sender\"},\"envelope_id\":\"env-golden-0001\",\"id\":\"0193c1a0-0000-7000-8000-000000000001\",\"ip\":\"192.0.2.10\",\"metadata\":{},\"occurred_at\":\"2026-12-13T15:04:05.006Z\",\"prev_hash\":\"74b852f10b6e132641a6b06c84b5f25d524d27117bada5d409bdf251bacf01fe\",\"seq\":1,\"user_agent\":\"Mozilla/5.0 (X11; Linux x86_64)\"}",
+      "hash": "a85787ebf25d117094c04e459a415a9aabfb3d07126e31c1ba758eeae74c8653"
+    },
+    {
+      "name": "sent, empty metadata, api actor",
+      "event": {
+        "id": "0193c1a0-0000-7000-8000-000000000002",
+        "envelope_id": "env-golden-0001",
+        "seq": 2,
+        "action": "envelope.sent",
+        "actor": {
+          "kind": "api",
+          "id": "key-1"
+        },
+        "occurred_at": "2026-12-13T15:04:06.006Z",
+        "ip": "",
+        "user_agent": "",
+        "metadata": {},
+        "prev_hash": "a85787ebf25d117094c04e459a415a9aabfb3d07126e31c1ba758eeae74c8653",
+        "hash": "dcad1391a217730e9c53c41a0b07cc06746133053dd9c2b3df08f3a8c7b65974"
+      },
+      "canonical": "{\"action\":\"envelope.sent\",\"actor\":{\"id\":\"key-1\",\"kind\":\"api\"},\"envelope_id\":\"env-golden-0001\",\"id\":\"0193c1a0-0000-7000-8000-000000000002\",\"ip\":\"\",\"metadata\":{},\"occurred_at\":\"2026-12-13T15:04:06.006Z\",\"prev_hash\":\"a85787ebf25d117094c04e459a415a9aabfb3d07126e31c1ba758eeae74c8653\",\"seq\":2,\"user_agent\":\"\"}",
+      "hash": "dcad1391a217730e9c53c41a0b07cc06746133053dd9c2b3df08f3a8c7b65974"
+    },
+    {
+      "name": "viewed, ipv6 and escapes",
+      "event": {
+        "id": "0193c1a0-0000-7000-8000-000000000003",
+        "envelope_id": "env-golden-0001",
+        "seq": 3,
+        "action": "signer.viewed",
+        "actor": {
+          "kind": "signer",
+          "id": "signer-1"
+        },
+        "occurred_at": "2026-12-13T15:04:07.006Z",
+        "ip": "2001:db8::1",
+        "user_agent": "quote\" backslash\\ tab\t nl\n ctl\u0001 del slash/ lt< amp&",
+        "metadata": {
+          "page": 1
+        },
+        "prev_hash": "dcad1391a217730e9c53c41a0b07cc06746133053dd9c2b3df08f3a8c7b65974",
+        "hash": "791d664ffceb699a2c4211b9a4ed611009add4600cdc06e693c8accbf79e1247"
+      },
+      "canonical": "{\"action\":\"signer.viewed\",\"actor\":{\"id\":\"signer-1\",\"kind\":\"signer\"},\"envelope_id\":\"env-golden-0001\",\"id\":\"0193c1a0-0000-7000-8000-000000000003\",\"ip\":\"2001:db8::1\",\"metadata\":{\"page\":1},\"occurred_at\":\"2026-12-13T15:04:07.006Z\",\"prev_hash\":\"dcad1391a217730e9c53c41a0b07cc06746133053dd9c2b3df08f3a8c7b65974\",\"seq\":3,\"user_agent\":\"quote\\\" backslash\\\\ tab\\t nl\\n ctl\\u0001 del slash/ lt< amp&\"}",
+      "hash": "791d664ffceb699a2c4211b9a4ed611009add4600cdc06e693c8accbf79e1247"
+    },
+    {
+      "name": "consent, unicode and key order",
+      "event": {
+        "id": "0193c1a0-0000-7000-8000-000000000004",
+        "envelope_id": "env-golden-0001",
+        "seq": 4,
+        "action": "signer.consent",
+        "actor": {
+          "kind": "signer",
+          "id": "signer-1"
+        },
+        "occurred_at": "2026-12-13T15:04:08.006Z",
+        "ip": "",
+        "user_agent": "",
+        "metadata": {
+          "\r": "cr",
+          "1": "one",
+          "consent_text_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "line_sep": "a\u2028b\u2029c",
+          "name": "Zoë Ångström 李",
+          "": "c1",
+          "ö": "o-umlaut",
+          "€": "euro",
+          "דּ": "dalet",
+          "😀": "grinning"
+        },
+        "prev_hash": "791d664ffceb699a2c4211b9a4ed611009add4600cdc06e693c8accbf79e1247",
+        "hash": "88eaca3bd808b8be253cece2ea7de80e5e1817a0e767b9b45282f941fd213d62"
+      },
+      "canonical": "{\"action\":\"signer.consent\",\"actor\":{\"id\":\"signer-1\",\"kind\":\"signer\"},\"envelope_id\":\"env-golden-0001\",\"id\":\"0193c1a0-0000-7000-8000-000000000004\",\"ip\":\"\",\"metadata\":{\"\\r\":\"cr\",\"1\":\"one\",\"consent_text_sha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"line_sep\":\"a\u2028b\u2029c\",\"name\":\"Zoë Ångström 李\",\"\":\"c1\",\"ö\":\"o-umlaut\",\"€\":\"euro\",\"😀\":\"grinning\",\"דּ\":\"dalet\"},\"occurred_at\":\"2026-12-13T15:04:08.006Z\",\"prev_hash\":\"791d664ffceb699a2c4211b9a4ed611009add4600cdc06e693c8accbf79e1247\",\"seq\":4,\"user_agent\":\"\"}",
+      "hash": "88eaca3bd808b8be253cece2ea7de80e5e1817a0e767b9b45282f941fd213d62"
+    },
+    {
+      "name": "field filled, numbers and nesting",
+      "event": {
+        "id": "0193c1a0-0000-7000-8000-000000000005",
+        "envelope_id": "env-golden-0001",
+        "seq": 5,
+        "action": "field.filled",
+        "actor": {
+          "kind": "signer",
+          "id": "signer-1"
+        },
+        "occurred_at": "2026-12-13T15:04:09.006Z",
+        "ip": "",
+        "user_agent": "",
+        "metadata": {
+          "field_id": "f-1",
+          "float_int": 7,
+          "list": [
+            1,
+            "two",
+            [],
+            {},
+            null
+          ],
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "neg": -42,
+          "nested": {
+            "a": {
+              "k": "v"
+            },
+            "b": {
+              "a": [
+                "x",
+                "y"
+              ],
+              "z": 1
+            }
+          },
+          "no": false,
+          "nothing": null,
+          "yes": true,
+          "zero": 0
+        },
+        "prev_hash": "88eaca3bd808b8be253cece2ea7de80e5e1817a0e767b9b45282f941fd213d62",
+        "hash": "f2c14a1872ced633e216b00f2fb67c6b271bd7a46f344d67347b08b441a5acdc"
+      },
+      "canonical": "{\"action\":\"field.filled\",\"actor\":{\"id\":\"signer-1\",\"kind\":\"signer\"},\"envelope_id\":\"env-golden-0001\",\"id\":\"0193c1a0-0000-7000-8000-000000000005\",\"ip\":\"\",\"metadata\":{\"field_id\":\"f-1\",\"float_int\":7,\"list\":[1,\"two\",[],{},null],\"max\":9007199254740991,\"min\":-9007199254740991,\"neg\":-42,\"nested\":{\"a\":{\"k\":\"v\"},\"b\":{\"a\":[\"x\",\"y\"],\"z\":1}},\"no\":false,\"nothing\":null,\"yes\":true,\"zero\":0},\"occurred_at\":\"2026-12-13T15:04:09.006Z\",\"prev_hash\":\"88eaca3bd808b8be253cece2ea7de80e5e1817a0e767b9b45282f941fd213d62\",\"seq\":5,\"user_agent\":\"\"}",
+      "hash": "f2c14a1872ced633e216b00f2fb67c6b271bd7a46f344d67347b08b441a5acdc"
+    },
+    {
+      "name": "signed, sub-millisecond time",
+      "event": {
+        "id": "0193c1a0-0000-7000-8000-000000000006",
+        "envelope_id": "env-golden-0001",
+        "seq": 6,
+        "action": "signer.signed",
+        "actor": {
+          "kind": "signer",
+          "id": "signer-1"
+        },
+        "occurred_at": "2026-12-13T15:04:10.999Z",
+        "ip": "198.51.100.23",
+        "user_agent": "",
+        "metadata": null,
+        "prev_hash": "f2c14a1872ced633e216b00f2fb67c6b271bd7a46f344d67347b08b441a5acdc",
+        "hash": "267ddc6d8f802688da2e8e9f71f3737a64634c06d6b996dacf4e183a73bbf33e"
+      },
+      "canonical": "{\"action\":\"signer.signed\",\"actor\":{\"id\":\"signer-1\",\"kind\":\"signer\"},\"envelope_id\":\"env-golden-0001\",\"id\":\"0193c1a0-0000-7000-8000-000000000006\",\"ip\":\"198.51.100.23\",\"metadata\":{},\"occurred_at\":\"2026-12-13T15:04:10.999Z\",\"prev_hash\":\"f2c14a1872ced633e216b00f2fb67c6b271bd7a46f344d67347b08b441a5acdc\",\"seq\":6,\"user_agent\":\"\"}",
+      "hash": "267ddc6d8f802688da2e8e9f71f3737a64634c06d6b996dacf4e183a73bbf33e"
+    },
+    {
+      "name": "finalized, system actor",
+      "event": {
+        "id": "0193c1a0-0000-7000-8000-000000000007",
+        "envelope_id": "env-golden-0001",
+        "seq": 7,
+        "action": "envelope.finalized",
+        "actor": {
+          "kind": "system",
+          "id": ""
+        },
+        "occurred_at": "2026-12-13T15:05:05.006Z",
+        "ip": "",
+        "user_agent": "",
+        "metadata": {
+          "signed_pdf_sha256": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
+        },
+        "prev_hash": "267ddc6d8f802688da2e8e9f71f3737a64634c06d6b996dacf4e183a73bbf33e",
+        "hash": "1ccdf90ac7f26aa8160b45164fbe38e2a724be36f8272eb86cbc27fb048d438b"
+      },
+      "canonical": "{\"action\":\"envelope.finalized\",\"actor\":{\"id\":\"\",\"kind\":\"system\"},\"envelope_id\":\"env-golden-0001\",\"id\":\"0193c1a0-0000-7000-8000-000000000007\",\"ip\":\"\",\"metadata\":{\"signed_pdf_sha256\":\"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae\"},\"occurred_at\":\"2026-12-13T15:05:05.006Z\",\"prev_hash\":\"267ddc6d8f802688da2e8e9f71f3737a64634c06d6b996dacf4e183a73bbf33e\",\"seq\":7,\"user_agent\":\"\"}",
+      "hash": "1ccdf90ac7f26aa8160b45164fbe38e2a724be36f8272eb86cbc27fb048d438b"
+    }
+  ],
+  "head_seq": 7,
+  "head_hash": "1ccdf90ac7f26aa8160b45164fbe38e2a724be36f8272eb86cbc27fb048d438b"
+}
