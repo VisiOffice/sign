@@ -8,12 +8,14 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"time"
 
 	"github.com/VisiOffice/sign/internal/apikey"
 	"github.com/VisiOffice/sign/internal/auth"
 	"github.com/VisiOffice/sign/internal/blob"
 	"github.com/VisiOffice/sign/internal/config"
+	"github.com/VisiOffice/sign/internal/drive"
 	"github.com/VisiOffice/sign/internal/envelope"
 	"github.com/VisiOffice/sign/internal/finalize"
 	"github.com/VisiOffice/sign/internal/jobs"
@@ -78,6 +80,14 @@ func serve(ctx context.Context, args []string, stderr io.Writer, environ []strin
 	if err := signer.Register(queue); err != nil {
 		return err
 	}
+	// Locked copies of finished documents in the sender's VisiOffice Drive; off unless [drive] is set.
+	copier, err := drive.New(db, files, *cfg, &http.Client{Timeout: 2 * time.Minute})
+	if err != nil {
+		return err
+	}
+	if err := copier.Register(queue); err != nil {
+		return err
+	}
 	finisher := finalize.New(db, backend, *cfg)
 	if err := finisher.Register(queue); err != nil {
 		return err
@@ -117,6 +127,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer, environ []strin
 		Finalize:  finisher,
 		Templates: templates.New(db, envelopes),
 		Orgs:      orgs.New(db),
+		Drive:     copier,
 	})
 	if err != nil {
 		return err
@@ -131,6 +142,12 @@ func serve(ctx context.Context, args []string, stderr io.Writer, environ []strin
 		}
 	}
 
+	if err := copier.Start(ctx); err != nil {
+		stopCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		stopQueue(stopCtx)
+		return err
+	}
 	if err := signer.Start(ctx); err != nil { // reminders and expiry tick
 		stopCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()

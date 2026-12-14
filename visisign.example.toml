@@ -31,6 +31,14 @@ path = "/data/files"
 # lock_mode = "governance"              # or "compliance" (cannot be shortened or removed)
 # lock_retention = "87600h"             # 10 years
 
+[drive]
+# Locked copies of the signed PDF and certificate in the sender's VisiOffice Drive.
+enabled = false
+folder = "VisiSign"
+# url = "https://api.visioffice.app"
+# client_id = ""
+# Supply client_secret via VISISIGN_DRIVE_CLIENT_SECRET. Configure auth.oidc below.
+
 [auth]
 builtin = true
 # [auth.oidc]

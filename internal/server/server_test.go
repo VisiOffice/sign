@@ -24,6 +24,7 @@ import (
 	"github.com/VisiOffice/sign/internal/auth"
 	"github.com/VisiOffice/sign/internal/blob"
 	"github.com/VisiOffice/sign/internal/config"
+	"github.com/VisiOffice/sign/internal/drive"
 	"github.com/VisiOffice/sign/internal/envelope"
 	"github.com/VisiOffice/sign/internal/finalize"
 	"github.com/VisiOffice/sign/internal/jobs"
@@ -135,7 +136,7 @@ func newAppOn(t *testing.T, db *store.DB) *app {
 	h, err := New(Deps{
 		Config: &cfg, DB: db, Queue: queue, Blobs: files, Logger: logger,
 		Auth: a, Envelopes: envelopes, APIKeys: apikey.New(db), Web: spa,
-		Signing: signer, Finalize: finisher, Templates: templates.New(db, envelopes), Orgs: orgs.New(db),
+		Signing: signer, Finalize: finisher, Templates: templates.New(db, envelopes), Orgs: orgs.New(db), Drive: mustDrive(t, db, files, cfg),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -616,4 +617,13 @@ func TestNewRequiresDeps(t *testing.T) {
 	if _, err := New(Deps{}); err == nil {
 		t.Fatal("New accepted no dependencies")
 	}
+}
+
+func mustDrive(t *testing.T, db *store.DB, files blob.Store, cfg config.Config) *drive.Service {
+	t.Helper()
+	d, err := drive.New(db, files, cfg, http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
 }

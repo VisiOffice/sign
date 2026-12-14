@@ -224,3 +224,62 @@ func TestRedactURL(t *testing.T) {
 		}
 	}
 }
+
+func TestDriveConfiguration(t *testing.T) {
+	d := Default().Drive
+	if d.Enabled || d.Folder != "VisiSign" {
+		t.Fatalf("unexpected Drive defaults: %v", d)
+	}
+	p := writeFile(t, `
+[drive]
+enabled = true
+url = "https://drive.example"
+client_id = "drive-app-id"
+folder = "Teams/Sign"
+[auth.oidc]
+issuer = "https://accounts.example"
+client_id = "sign"
+client_secret = "oidc"
+`)
+	cfg, warn, err := Load(p, true, []string{"VISISIGN_DRIVE_CLIENT_SECRET=drive-app-secret"})
+	if err != nil || len(warn) != 0 {
+		t.Fatalf("Load: warnings %v, error %v", warn, err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Drive.ClientSecret.Reveal() != "drive-app-secret" || cfg.Drive.Folder != "Teams/Sign" {
+		t.Fatal("Drive settings were not loaded")
+	}
+	var log bytes.Buffer
+	slog.New(slog.NewJSONHandler(&log, nil)).Info("settings", "config", cfg, "drive", cfg.Drive)
+	for _, output := range []string{log.String(), cfg.String(), fmt.Sprintf("%#v", cfg.Drive)} {
+		if strings.Contains(output, "drive-app-secret") || strings.Contains(output, "drive-app-id") {
+			t.Fatal("Drive credentials leaked")
+		}
+	}
+	for _, u := range []string{"http://localhost:1234", "http://127.0.0.1:1234", "http://[::1]"} {
+		d := cfg.Drive
+		d.URL = u
+		if err := d.Validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, change := range []func(*Config){
+		func(c *Config) { c.Drive.URL = "" },
+		func(c *Config) { c.Drive.URL = "http://drive.example" },
+		func(c *Config) { c.Drive.URL = "https://drive.example/#" },
+		func(c *Config) { c.Drive.URL = "https://name:password@drive.example" },
+		func(c *Config) { c.Drive.ClientID = "" },
+		func(c *Config) { c.Drive.ClientSecret = "" },
+		func(c *Config) { c.Drive.Folder = "" },
+		func(c *Config) { c.Drive.Folder = "../another" },
+		func(c *Config) { c.Auth.OIDC = OIDC{} },
+	} {
+		c := *cfg
+		change(&c)
+		if c.Validate() == nil {
+			t.Fatal("invalid Drive settings accepted")
+		}
+	}
+}

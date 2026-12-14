@@ -187,6 +187,18 @@ If the bucket has Object Lock enabled (it must be turned on when the bucket is c
 finished files get a retention period and the bucket itself refuses to change or delete them.
 Without it VisiSign warns at startup: files are then write-once only through VisiSign.
 
+### Copies in the sender’s VisiOffice Drive
+
+Drive export is off by default. To enable it, set `drive.enabled = true`, set `drive.url` to
+the Drive API base URL, and supply a client with the files capability through
+`VISISIGN_DRIVE_CLIENT_ID` and `VISISIGN_DRIVE_CLIENT_SECRET`. Use HTTPS (HTTP is allowed
+on localhost). Set `auth.oidc.issuer` to the provider whose subjects Drive recognizes.
+
+The export job picks up completed envelopes, including existing ones. It copies the signed PDF
+and completion certificate into `drive.folder` (default `VisiSign`) as locked files. VisiSign
+keeps the evidence in its own write-once storage. A sender without a matching identity or Drive
+account is skipped. A path conflict leaves the existing file intact and marks the export failed.
+
 ## 6. Database
 
 SQLite is the default and suits most installs: `database_url = "sqlite:///data/visisign.db"`

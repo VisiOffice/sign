@@ -13,6 +13,7 @@ import (
 	"github.com/VisiOffice/sign/internal/auth"
 	"github.com/VisiOffice/sign/internal/blob"
 	"github.com/VisiOffice/sign/internal/config"
+	"github.com/VisiOffice/sign/internal/drive"
 	"github.com/VisiOffice/sign/internal/envelope"
 	"github.com/VisiOffice/sign/internal/finalize"
 	"github.com/VisiOffice/sign/internal/httpx"
@@ -44,6 +45,7 @@ type Deps struct {
 	Finalize  *finalize.Service
 	Templates *templates.Service
 	Orgs      *orgs.Service
+	Drive     *drive.Service
 
 	// Web serves the single-page app; nil uses the embedded build (internal/web).
 	Web http.Handler
@@ -54,7 +56,7 @@ func New(d Deps) (http.Handler, error) {
 	switch {
 	case d.Config == nil || d.DB == nil:
 		return nil, errors.New("server: Config and DB are required")
-	case d.Auth == nil || d.Envelopes == nil || d.APIKeys == nil || d.Signing == nil || d.Finalize == nil || d.Templates == nil || d.Orgs == nil:
+	case d.Auth == nil || d.Envelopes == nil || d.APIKeys == nil || d.Signing == nil || d.Finalize == nil || d.Templates == nil || d.Orgs == nil || d.Drive == nil:
 		return nil, errors.New("server: Auth, Envelopes and APIKeys are required")
 	}
 	if d.Logger == nil {
@@ -107,6 +109,7 @@ func newRoutes(d Deps) *routes {
 	d.Finalize.Routes(r.app)
 	d.Templates.Routes(r.app)
 	d.Orgs.Routes(r.app)
+	d.Drive.Routes(r.app)
 	r.app.HandleFunc("/", apiNotFound)
 	r.root.Handle("/api/", d.Auth.RequireSession(r.app))
 

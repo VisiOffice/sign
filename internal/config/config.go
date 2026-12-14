@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
 )
@@ -62,6 +63,7 @@ type Config struct {
 
 	Server  Server  `toml:"server"`
 	Storage Storage `toml:"storage"`
+	Drive   Drive   `toml:"drive"`
 	Auth    Auth    `toml:"auth"`
 	Mail    Mail    `toml:"mail"`
 	Session Session `toml:"session"`
@@ -96,6 +98,32 @@ type Storage struct {
 	LockMode string `toml:"lock_mode"`
 	// LockRetention is how long Object Lock retention lasts.
 	LockRetention time.Duration `toml:"lock_retention"`
+}
+
+// Drive configures locked copies of completed documents in the sender's Drive.
+type Drive struct {
+	Enabled      bool   `toml:"enabled"`
+	URL          string `toml:"url"`
+	ClientID     Secret `toml:"client_id"`
+	ClientSecret Secret `toml:"client_secret"`
+	Folder       string `toml:"folder"`
+}
+
+// Validate checks the destination and credentials used for Drive requests.
+func (d Drive) Validate() error {
+	u, err := url.Parse(d.URL)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(d.URL, "#") ||
+		(u.Scheme != "https" && !(u.Scheme == "http" && isLocalhost(u.Hostname()))) {
+		return errors.New("drive.url must be an https base URL (http only for localhost)")
+	}
+	if strings.TrimSpace(d.ClientID.Reveal()) == "" || strings.Contains(d.ClientID.Reveal(), ":") || d.ClientSecret == "" {
+		return errors.New("drive.client_id and drive.client_secret must be valid HTTP Basic credentials")
+	}
+	if strings.TrimSpace(d.Folder) == "" || !fs.ValidPath(d.Folder) || d.Folder == "." ||
+		strings.Contains(d.Folder, `\`) || strings.IndexFunc(d.Folder, unicode.IsControl) >= 0 {
+		return errors.New("drive.folder must be a relative folder path without control characters or dot segments")
+	}
+	return nil
 }
 
 // Auth configures sign-in.
@@ -164,6 +192,7 @@ func Default() Config {
 			LockMode:      "governance",
 			LockRetention: 10 * 365 * 24 * time.Hour,
 		},
+		Drive:   Drive{Folder: "VisiSign"},
 		Auth:    Auth{Builtin: true, OIDC: OIDC{NewUsers: "invite"}},
 		Mail:    Mail{SMTPPort: 587},
 		Session: Session{Idle: 7 * 24 * time.Hour, Absolute: 30 * 24 * time.Hour},
@@ -362,6 +391,14 @@ func (c *Config) Validate() error {
 		bad("storage.backend must be disk, s3 or drive")
 	}
 
+	if c.Drive.Enabled {
+		if err := c.Drive.Validate(); err != nil {
+			errs = append(errs, err)
+		}
+		if !c.Auth.OIDC.Enabled() {
+			bad("auth.oidc.issuer must be set when drive.enabled is true")
+		}
+	}
 	o := c.Auth.OIDC
 	if o.Enabled() {
 		if u, err := url.Parse(o.Issuer); err != nil || u.Host == "" || (u.Scheme != "https" && !(u.Scheme == "http" && isLocalhost(u.Hostname()))) {
