@@ -1,8 +1,12 @@
 # Copy to visisign.toml. Every key can also be set as an environment variable:
-# VISISIGN_ + the key in upper case with dots as underscores (e.g. VISISIGN_DATABASE_URL).
+# VISISIGN_ + the key in upper case with dots as underscores (e.g. VISISIGN_DATABASE_URL,
+# VISISIGN_AUTH_OIDC_CLIENT_SECRET). Lists are comma separated. Environment wins over the file.
+# Durations are written like "90m" or "24h".
 
 base_url = "http://localhost:8080"
 addr = ":8080"
+# debug, info, warn or error
+log_level = "info"
 
 # SQLite by default; Postgres: "postgres://user:pass@host/db"
 database_url = "sqlite:///data/visisign.db"
@@ -11,7 +15,16 @@ database_url = "sqlite:///data/visisign.db"
 # "disk", "s3" or "drive"
 backend = "disk"
 path = "/data/files"
-# s3: endpoint, bucket, region, access_key_id, secret_access_key
+# s3 (AWS, R2, B2, MinIO):
+# endpoint = "https://s3.example.com"   # leave unset for AWS
+# bucket = ""
+# region = "us-east-1"
+# access_key_id = ""
+# secret_access_key = ""
+# path_style = false                    # true for MinIO and most self-hosted S3
+# When the bucket has Object Lock enabled, finished files get a retention period:
+# lock_mode = "governance"              # or "compliance" (cannot be shortened or removed)
+# lock_retention = "87600h"             # 10 years
 
 [auth]
 builtin = true
@@ -38,3 +51,7 @@ absolute = "24h"
 # key = "/secrets/seal.key"
 # tsa_url = ""
 # level = "B-T"
+
+[jobs]
+# Concurrent job workers on Postgres. SQLite always uses one.
+workers = 4

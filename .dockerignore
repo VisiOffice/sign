@@ -1,0 +1,5 @@
+.gocache
+.git
+data
+web/node_modules
+*.db

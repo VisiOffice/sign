@@ -20,7 +20,7 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - run: go vet ./...
-      - run: go test ./...
+      - run: go test -race ./...
       - run: CGO_ENABLED=0 go build ./cmd/visisign
 
   web:
@@ -42,3 +42,35 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm build
+
+  # The database, job queue and file-record tests again, against a real Postgres.
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: visisign
+          POSTGRES_PASSWORD: visisign
+          POSTGRES_DB: visisign_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U visisign"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      VISISIGN_TEST_POSTGRES_URL: postgres://visisign:visisign@localhost:5432/visisign_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test -race ./internal/store/... ./internal/jobs/... ./internal/blob/...
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t visisign:ci .
