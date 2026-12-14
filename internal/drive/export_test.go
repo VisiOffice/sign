@@ -213,7 +213,7 @@ func TestTerminalResults(t *testing.T) {
 		{"missing account", "absent", "skipped", "no_account"},
 		{"conflict", testSub, "failed", "exists"},
 		{"corrupt evidence", testSub, "failed", "source_hash_mismatch"},
-		{"bad credentials", testSub, "failed", "http_401"},
+		{"bad credentials", testSub, "failed", "unauthorized"},
 		{"multiple identities", testSub, "failed", "ambiguous_identity"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -286,7 +286,7 @@ func TestRetry(t *testing.T) {
 				}
 				f.tick()
 				f.wantState("pending", tc.reason, 1)
-				f.cfg.Drive.Folder = "New Folder"
+				f.cfg.Drive.Folder = "VisiSign/New Folder"
 				var err error
 				f.service, err = New(db, f.service.blobs, f.cfg, f.drive.http)
 				mustOK(t, err)

@@ -119,9 +119,10 @@ func (d Drive) Validate() error {
 	if strings.TrimSpace(d.ClientID.Reveal()) == "" || strings.Contains(d.ClientID.Reveal(), ":") || d.ClientSecret == "" {
 		return errors.New("drive.client_id and drive.client_secret must be valid HTTP Basic credentials")
 	}
-	if strings.TrimSpace(d.Folder) == "" || !fs.ValidPath(d.Folder) || d.Folder == "." ||
+	// Drive only accepts app files inside VisiSign/ (subfolders allowed).
+	if (d.Folder != "VisiSign" && !strings.HasPrefix(d.Folder, "VisiSign/")) || !fs.ValidPath(d.Folder) ||
 		strings.Contains(d.Folder, `\`) || strings.IndexFunc(d.Folder, unicode.IsControl) >= 0 {
-		return errors.New("drive.folder must be a relative folder path without control characters or dot segments")
+		return errors.New("drive.folder must be VisiSign or a folder inside it (Drive only accepts app files there), without control characters or dot segments")
 	}
 	return nil
 }

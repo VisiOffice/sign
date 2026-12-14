@@ -152,7 +152,7 @@ func TestClientContract(t *testing.T) {
 	if f.ID != again.ID || f.ID != meta.ID || !meta.Locked || meta.Path != path || !bytes.Equal(got, body) {
 		t.Fatal("locked copy did not round-trip")
 	}
-	if _, err := c.Get(ctx, "other", f.ID); err == nil || err.Error() != "http_404" {
+	if _, err := c.Get(ctx, "other", f.ID); err == nil || err.Error() != "not_found" {
 		t.Fatalf("other subject read = %v", err)
 	}
 	for _, tt := range []struct{ sub, body, sha, code string }{
@@ -170,7 +170,7 @@ func TestClientContract(t *testing.T) {
 	for _, tt := range []struct {
 		id, pw config.Secret
 		code   string
-	}{{testID, "wrong", "http_401"}, {"wrong", testSecret, "http_403"}} {
+	}{{testID, "wrong", "unauthorized"}, {"wrong", testSecret, "forbidden"}} {
 		cfg := d.cfg
 		cfg.ClientID, cfg.ClientSecret = tt.id, tt.pw
 		c, err := NewClient(cfg, d.http)
@@ -210,7 +210,7 @@ func TestClientRejectsUnverifiedResponsesAndRedirects(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			s := httptest.NewServer(tt.serve)
 			defer s.Close()
-			c, err := NewClient(config.Drive{URL: s.URL, ClientID: testID, ClientSecret: testSecret, Folder: "F"}, s.Client())
+			c, err := NewClient(config.Drive{URL: s.URL, ClientID: testID, ClientSecret: testSecret, Folder: "VisiSign"}, s.Client())
 			mustOK(t, err)
 			if err := tt.call(t.Context(), c); err == nil || err.Error() != tt.code {
 				t.Fatalf("got %v, want %s", err, tt.code)

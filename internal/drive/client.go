@@ -87,24 +87,24 @@ func (c *Client) request(ctx context.Context, method, suffix, sub string, q url.
 		return resp, nil
 	}
 	defer resp.Body.Close()
+	// Drive answers {"error":{"code":...}}. Only codes from this list are kept, so a remote
+	// message never reaches our database or logs; anything else is recorded by status.
 	code := "http_" + strconv.Itoa(resp.StatusCode)
-	switch resp.StatusCode {
-	case 404:
-		// An unknown endpoint is a configuration problem, not a missing account.
-		var body struct{ Error struct{ Code string } }
-		if json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&body) == nil && body.Error.Code == "no_account" {
-			code = "no_account"
-		}
-	case 409:
-		code = "exists"
-	case 413:
-		code = "too_large"
-	case 422:
-		code = "hash_mismatch"
-	case 507:
-		code = "quota_exceeded"
+	var body struct{ Error struct{ Code string } }
+	if json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&body) == nil && knownCodes[body.Error.Code] {
+		code = body.Error.Code
 	}
 	return nil, apiError{code, resp.StatusCode >= 500 && resp.StatusCode < 600}
+}
+
+// knownCodes are the Drive service API error codes VisiSign understands. A 404 without
+// no_account (for example the API switched off) stays http_404: a configuration problem,
+// not a missing account.
+var knownCodes = map[string]bool{
+	"no_account": true, "exists": true, "path_conflict": true, "too_large": true,
+	"hash_mismatch": true, "rejected": true, "quota_exceeded": true, "invalid_path": true,
+	"invalid_sha256": true, "unauthorized": true, "forbidden": true, "not_found": true,
+	"unavailable": true, "storage_unavailable": true, "internal": true,
 }
 
 // Put creates a locked file, or returns the existing locked copy of the same bytes.

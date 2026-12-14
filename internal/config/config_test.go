@@ -235,7 +235,7 @@ func TestDriveConfiguration(t *testing.T) {
 enabled = true
 url = "https://drive.example"
 client_id = "drive-app-id"
-folder = "Teams/Sign"
+folder = "VisiSign/Teams"
 [auth.oidc]
 issuer = "https://accounts.example"
 client_id = "sign"
@@ -248,7 +248,7 @@ client_secret = "oidc"
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Drive.ClientSecret.Reveal() != "drive-app-secret" || cfg.Drive.Folder != "Teams/Sign" {
+	if cfg.Drive.ClientSecret.Reveal() != "drive-app-secret" || cfg.Drive.Folder != "VisiSign/Teams" {
 		t.Fatal("Drive settings were not loaded")
 	}
 	var log bytes.Buffer
@@ -274,6 +274,8 @@ client_secret = "oidc"
 		func(c *Config) { c.Drive.ClientSecret = "" },
 		func(c *Config) { c.Drive.Folder = "" },
 		func(c *Config) { c.Drive.Folder = "../another" },
+		func(c *Config) { c.Drive.Folder = "Elsewhere" },
+		func(c *Config) { c.Drive.Folder = "VisiSignature" },
 		func(c *Config) { c.Auth.OIDC = OIDC{} },
 	} {
 		c := *cfg
