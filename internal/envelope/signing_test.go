@@ -47,7 +47,7 @@ func TestSigningRules(t *testing.T) {
 			valid = append(valid, Submission{ID: tc.kind, Value: tc.good})
 		}
 		f.json("PATCH", path, map[string]any{"fields": fields}, 200)
-		f.json("POST", path+"/send", sendRequest{}, 200)
+		f.json("POST", path+"/send", SendOptions{}, 200)
 		if signers, err := s.NextSigners(ctx, id); err != nil || len(signers) != 1 || signers[0].ID != first {
 			t.Fatal(signers, err)
 		}
@@ -160,7 +160,7 @@ func TestSelfSign(t *testing.T) {
 					f.json("PATCH", path, map[string]any{"fields": []Placement{field("one", e.Signers[0].ID, "signature")}}, 200)
 				}
 				if when == "sent" {
-					f.json("POST", path+"/send", sendRequest{}, 200)
+					f.json("POST", path+"/send", SendOptions{}, 200)
 				}
 				req := map[string]any{"fields": []Submission{{ID: "one", SignatureDataURL: &imageURL}}, "consent_text": "I agree"}
 				f.a.UserID = "other-member"
@@ -177,8 +177,8 @@ func TestSelfSign(t *testing.T) {
 					f.json("PATCH", path, map[string]any{"fields": edited}, 200)
 					edited[0].Width = 0.2
 					f.json("PATCH", path, map[string]any{"fields": edited}, 409)
-					f.json("PATCH", path, map[string]any{"signers": []signerInput{}}, 409)
-					f.json("POST", path+"/send", sendRequest{}, 200)
+					f.json("PATCH", path, map[string]any{"signers": []SignerInput{}}, 409)
+					f.json("POST", path+"/send", SendOptions{}, 200)
 				}
 				f.json("POST", path+"/self-sign", req, 409)
 				events := f.events(e.ID)
@@ -209,7 +209,7 @@ func TestSelfSign(t *testing.T) {
 			})
 		}
 		e := f.draft()
-		f.json("PATCH", "/api/envelopes/"+e.ID, map[string]any{"signers": []signerInput{{ID: "x", Name: "Other", Email: "someone@example.test", IsMe: true}}}, 400)
+		f.json("PATCH", "/api/envelopes/"+e.ID, map[string]any{"signers": []SignerInput{{ID: "x", Name: "Other", Email: "someone@example.test", IsMe: true}}}, 400)
 	})
 }
 
@@ -221,7 +221,7 @@ func TestSendTransaction(t *testing.T) {
 		path := "/api/envelopes/" + e.ID
 		// Induce the failure after the state transition and audit append.
 		f.exec("ALTER TABLE jobs RENAME TO unavailable_jobs")
-		f.json("POST", path+"/send", sendRequest{}, 500)
+		f.json("POST", path+"/send", SendOptions{}, 500)
 		if len(f.events(e.ID)) != 1 || envResponse(t, f.json("GET", path, nil, 200)).Status != "draft" {
 			t.Fatal("partial send")
 		}
@@ -235,7 +235,7 @@ func TestSendTransaction(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					return send(ctx, tx, f.a, locked, sendRequest{})
+					return sendDraft(ctx, tx, f.a, locked, SendOptions{})
 				})
 			})
 		}

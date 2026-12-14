@@ -1,7 +1,6 @@
 package envelope
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/netip"
@@ -44,7 +43,7 @@ func (s *Service) Routes(mux *http.ServeMux) {
 				return
 			}
 			if peer, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {
-				r = r.WithContext(context.WithValue(r.Context(), requestIPKey{}, peer.Addr().String()))
+				r = r.WithContext(WithClientIP(r.Context(), peer.Addr().String()))
 			}
 			if err := h(w, r, a); err != nil {
 				writeError(w, err)
@@ -79,6 +78,7 @@ func (s *Service) uploadDocument(w http.ResponseWriter, r *http.Request, a actor
 func (s *Service) create(w http.ResponseWriter, r *http.Request, a actor.Actor) error {
 	var req struct {
 		DocumentID string `json:"document_id"`
+		VersionID  string `json:"document_version_id"`
 		Title      string `json:"title"`
 	}
 	ctx := r.Context()
@@ -95,18 +95,11 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request, a actor.Actor) 
 	} else if !httpx.ReadJSON(w, r, &req) {
 		return nil
 	}
-	var result envelope
-	err := s.db.InTx(ctx, func(tx *store.Tx) error {
-		id, err := createDraft(ctx, tx, a, req.DocumentID, req.Title)
-		if err != nil {
-			return err
-		}
-		result, err = readEnvelope(ctx, tx, id, a.OrgID, false)
-		if err != nil {
-			return err
-		}
-		return result.load(ctx, tx, a)
-	})
+	var p Patch
+	if strings.TrimSpace(req.Title) != "" {
+		p.Title = &req.Title
+	}
+	result, err := s.Create(ctx, a, req.DocumentID, req.VersionID, p, nil)
 	if err != nil {
 		return err
 	}
@@ -121,31 +114,26 @@ func envelopeID(r *http.Request) (string, error) {
 	return id, nil
 }
 
-type mutation func(context.Context, *store.Tx, actor.Actor, envelope) error
-
 func (s *Service) detail(w http.ResponseWriter, r *http.Request, a actor.Actor) error {
 	id, err := envelopeID(r)
 	if err != nil {
 		return err
 	}
-	var change mutation
+	ctx := r.Context()
+	var result Envelope
 	switch r.Pattern {
 	case "PATCH /api/envelopes/{id}":
-		var p draftPatch
+		var p Patch
 		if !httpx.ReadJSON(w, r, &p) {
 			return nil
 		}
-		change = func(ctx context.Context, tx *store.Tx, a actor.Actor, e envelope) error {
-			return patch(ctx, tx, a, e, p)
-		}
+		result, err = s.Update(ctx, a, id, p)
 	case "POST /api/envelopes/{id}/send":
-		var req sendRequest
-		if r.ContentLength != 0 && !httpx.ReadJSON(w, r, &req) {
+		var o SendOptions
+		if r.ContentLength != 0 && !httpx.ReadJSON(w, r, &o) {
 			return nil
 		}
-		change = func(ctx context.Context, tx *store.Tx, a actor.Actor, e envelope) error {
-			return send(ctx, tx, a, e, req)
-		}
+		result, err = s.Send(ctx, a, id, o)
 	case "POST /api/envelopes/{id}/void":
 		var req struct {
 			Reason string `json:"reason"`
@@ -153,9 +141,9 @@ func (s *Service) detail(w http.ResponseWriter, r *http.Request, a actor.Actor) 
 		if !httpx.ReadJSON(w, r, &req) {
 			return nil
 		}
-		change = func(ctx context.Context, tx *store.Tx, a actor.Actor, e envelope) error {
+		result, err = s.mutate(ctx, a, id, func(tx *store.Tx, e Envelope) error {
 			return voidEnvelope(ctx, tx, a, e, req.Reason)
-		}
+		})
 	case "POST /api/envelopes/{id}/self-sign":
 		var req struct {
 			Fields  []Submission `json:"fields"`
@@ -164,43 +152,20 @@ func (s *Service) detail(w http.ResponseWriter, r *http.Request, a actor.Actor) 
 		if !httpx.ReadJSON(w, r, &req) {
 			return nil
 		}
-		change = func(ctx context.Context, tx *store.Tx, a actor.Actor, e envelope) error {
+		result, err = s.mutate(ctx, a, id, func(tx *store.Tx, e Envelope) error {
 			return selfSign(ctx, tx, a, e, req.Fields, req.Consent)
-		}
-	}
-
-	ctx := r.Context()
-	var result envelope
-	err = s.db.InTx(ctx, func(tx *store.Tx) error {
-		e, err := readEnvelope(ctx, tx, id, a.OrgID, true)
-		if err != nil {
+		})
+	case "DELETE /api/envelopes/{id}":
+		if err = s.DeleteDraft(ctx, a, id); err != nil {
 			return err
 		}
-		if r.Method == http.MethodDelete {
-			if e.Status != "draft" {
-				return StateError("only a draft can be deleted")
-			}
-			_, err = tx.ExecContext(ctx, "UPDATE envelopes SET deleted_at=? WHERE id=?", store.Now(), id)
-			return err
-		}
-		if change != nil {
-			if err = change(ctx, tx, a, e); err != nil {
-				return err
-			}
-			e, err = readEnvelope(ctx, tx, id, a.OrgID, false)
-			if err != nil {
-				return err
-			}
-		}
-		result = e
-		return result.load(ctx, tx, a)
-	})
-	if err != nil {
-		return err
-	}
-	if r.Method == http.MethodDelete {
 		w.WriteHeader(204)
 		return nil
+	default:
+		result, err = s.mutate(ctx, a, id, nil)
+	}
+	if err != nil {
+		return err
 	}
 	httpx.JSON(w, 200, map[string]any{"envelope": result})
 	return nil
@@ -293,7 +258,7 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request, a actor.Actor) er
 		if err != nil {
 			return err
 		}
-		var page []envelope
+		var page []Envelope
 		for rows.Next() {
 			e, err := scanEnvelope(rows)
 			if err != nil {

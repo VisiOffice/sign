@@ -114,7 +114,7 @@ func validateValue(f Field) error {
 	return nil
 }
 
-func active(e envelope) error {
+func active(e Envelope) error {
 	if e.Status != "sent" {
 		return StateError("envelope is not active")
 	}
@@ -125,7 +125,7 @@ func active(e envelope) error {
 }
 
 // activate advances past CC and already-signed recipients. All callers hold the envelope lock.
-func activate(ctx context.Context, tx *store.Tx, e envelope) error {
+func activate(ctx context.Context, tx *store.Tx, e Envelope) error {
 	query := `UPDATE signers SET status='waiting' WHERE envelope_id=? AND status='pending' AND lower(role)<>'cc'`
 	args := []any{e.ID}
 	if e.Order == "sequential" {
@@ -136,7 +136,7 @@ func activate(ctx context.Context, tx *store.Tx, e envelope) error {
 	return err
 }
 
-func checkTurn(ctx context.Context, tx *store.Tx, e envelope, id string, draft bool) error {
+func checkTurn(ctx context.Context, tx *store.Tx, e Envelope, id string, draft bool) error {
 	if !draft {
 		if err := active(e); err != nil {
 			return err
@@ -181,7 +181,7 @@ func checkTurn(ctx context.Context, tx *store.Tx, e envelope, id string, draft b
 	return nil
 }
 
-type signerAction func(*store.Tx, envelope) error
+type signerAction func(*store.Tx, Envelope) error
 
 func (s *Service) withSigner(ctx context.Context, id, signer string, fn signerAction) error {
 	return s.db.InTx(ctx, func(tx *store.Tx) error {
@@ -199,7 +199,7 @@ func (s *Service) withSigner(ctx context.Context, id, signer string, fn signerAc
 // FieldsForSigner returns the active signer's fields with internal identifiers.
 func (s *Service) FieldsForSigner(ctx context.Context, id, signer string) ([]Field, error) {
 	var fields []Field
-	err := s.withSigner(ctx, id, signer, func(tx *store.Tx, e envelope) error {
+	err := s.withSigner(ctx, id, signer, func(tx *store.Tx, e Envelope) error {
 		var err error
 		fields, err = readFields(ctx, tx, id, signer)
 		return err
@@ -246,12 +246,12 @@ func fill(ctx context.Context, tx *store.Tx, id, signer string, values []Submiss
 
 // FillFields saves a validated set of values without closing the signing turn.
 func (s *Service) FillFields(ctx context.Context, id, signer string, values []Submission) error {
-	return s.withSigner(ctx, id, signer, func(tx *store.Tx, e envelope) error { return fill(ctx, tx, id, signer, values) })
+	return s.withSigner(ctx, id, signer, func(tx *store.Tx, e Envelope) error { return fill(ctx, tx, id, signer, values) })
 }
 
 // MarkViewed records the first view of an active signing turn.
 func (s *Service) MarkViewed(ctx context.Context, id, signer string) error {
-	return s.withSigner(ctx, id, signer, func(tx *store.Tx, e envelope) error {
+	return s.withSigner(ctx, id, signer, func(tx *store.Tx, e Envelope) error {
 		res, err := tx.ExecContext(ctx, "UPDATE signers SET status='viewed' WHERE id=? AND status='waiting'", signer)
 		if err != nil {
 			return err
@@ -265,7 +265,7 @@ func (s *Service) MarkViewed(ctx context.Context, id, signer string) error {
 }
 
 func digest(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
-func markSigned(ctx context.Context, tx *store.Tx, e envelope, signer, consent string, who audit.Actor) error {
+func markSigned(ctx context.Context, tx *store.Tx, e Envelope, signer, consent string, who audit.Actor) error {
 	if strings.TrimSpace(consent) == "" {
 		return ValidationError("consent text is required")
 	}
@@ -313,7 +313,7 @@ func markSigned(ctx context.Context, tx *store.Tx, e envelope, signer, consent s
 // Pass final submissions here to save and sign them atomically. An omitted value keeps its
 // previously saved contents. A later finalize worker owns the transition to completed.
 func (s *Service) MarkSigned(ctx context.Context, id, signer, consent string, values ...Submission) error {
-	return s.withSigner(ctx, id, signer, func(tx *store.Tx, e envelope) error {
+	return s.withSigner(ctx, id, signer, func(tx *store.Tx, e Envelope) error {
 		if len(values) > 0 {
 			if err := fill(ctx, tx, id, signer, values); err != nil {
 				return err
@@ -325,7 +325,7 @@ func (s *Service) MarkSigned(ctx context.Context, id, signer, consent string, va
 
 // Decline closes the envelope and records who declined and why.
 func (s *Service) Decline(ctx context.Context, id, signer, reason string) error {
-	return s.withSigner(ctx, id, signer, func(tx *store.Tx, e envelope) error {
+	return s.withSigner(ctx, id, signer, func(tx *store.Tx, e Envelope) error {
 		if strings.TrimSpace(reason) == "" {
 			return ValidationError("a decline reason is required")
 		}
@@ -365,7 +365,7 @@ func (s *Service) NextSigners(ctx context.Context, id string) ([]Signer, error) 
 	return next, err
 }
 
-func selfSign(ctx context.Context, tx *store.Tx, a actor.Actor, e envelope, values []Submission, consent string) error {
+func selfSign(ctx context.Context, tx *store.Tx, a actor.Actor, e Envelope, values []Submission, consent string) error {
 	if a.Via == actor.ViaAPIKey || a.UserID == "" || a.UserID != e.creator {
 		return store.ErrNotFound
 	}

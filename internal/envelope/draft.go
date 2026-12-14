@@ -14,18 +14,23 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-type draftPatch struct {
+// Patch edits a draft. A nil member leaves that part unchanged. Signers and Fields replace the
+// whole list; a field's SignerID names a signer by its "sig_" id or by the ID its SignerInput
+// gave. ExpiresAt is JSON: absent leaves it, null clears it, an RFC 3339 time sets it.
+type Patch struct {
 	Title        *string         `json:"title"`
 	Message      *string         `json:"message"`
 	Order        *string         `json:"signing_order"`
-	Signers      *[]signerInput  `json:"signers"`
+	Signers      *[]SignerInput  `json:"signers"`
 	Fields       *[]Placement    `json:"fields"`
 	ReminderDays *int            `json:"reminder_interval_days"`
 	ReminderMax  *int            `json:"reminder_max"`
 	ExpiresAt    json.RawMessage `json:"expires_at"`
 }
 
-type signerInput struct {
+// SignerInput is one recipient in a Patch. ID is an existing "sig_" id, or any other caller
+// reference that fields can use as SignerID; empty makes a new recipient no field can name.
+type SignerInput struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	Email string `json:"email"`
@@ -34,15 +39,20 @@ type signerInput struct {
 	Role  string `json:"role"`
 }
 
-func createDraft(ctx context.Context, tx *store.Tx, a actor.Actor, documentID, title string) (string, error) {
-	var version, documentTitle string
+// createDraft makes a draft of the given version of an organisation's document, or of its latest
+// version when versionID is empty, titled after the document and holding its suggested fields.
+func createDraft(ctx context.Context, tx *store.Tx, a actor.Actor, documentID, versionID string) (string, error) {
+	var version, title string
 	var data []byte
-	err := tx.QueryRowContext(ctx, `SELECT d.title,v.id,v.suggested_fields FROM documents d JOIN document_versions v ON v.document_id=d.id WHERE d.id=? AND d.org_id=? ORDER BY v.created_at DESC,v.id DESC LIMIT 1`, documentID, a.OrgID).Scan(&documentTitle, &version, &data)
+	query := `SELECT d.title,v.id,v.suggested_fields FROM documents d JOIN document_versions v ON v.document_id=d.id WHERE d.id=? AND d.org_id=?`
+	args := []any{documentID, a.OrgID}
+	if versionID != "" {
+		query += " AND v.id=?"
+		args = append(args, versionID)
+	}
+	err := tx.QueryRowContext(ctx, query+" ORDER BY v.created_at DESC,v.id DESC LIMIT 1", args...).Scan(&title, &version, &data)
 	if err != nil {
 		return "", err
-	}
-	if strings.TrimSpace(title) == "" {
-		title = documentTitle
 	}
 	id, now := store.NewID(), store.Now()
 	if _, err = tx.ExecContext(ctx, `INSERT INTO envelopes (id,org_id,document_id,document_version_id,created_by,title,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)`, id, a.OrgID, documentID, version, caller(a).ID, title, now, now); err != nil {
@@ -61,15 +71,38 @@ func createDraft(ctx context.Context, tx *store.Tx, a actor.Actor, documentID, t
 }
 
 func insertField(ctx context.Context, tx *store.Tx, id string, f Placement) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO fields (id,envelope_id,signer_id,role,type,page,x,y,width,height,required,label,validation_pattern) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, f.ID, id, nullable(f.SignerID), f.Role, f.Type, f.Page, f.X, f.Y, f.Width, f.Height, f.Required, f.Label, f.Pattern)
+	_, err := tx.ExecContext(ctx, `INSERT INTO fields (id,envelope_id,signer_id,role,type,page,x,y,width,height,required,label,validation_pattern,default_value) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, f.ID, id, nullable(f.SignerID), f.Role, f.Type, f.Page, f.X, f.Y, f.Width, f.Height, f.Required, f.Label, f.Pattern, f.DefaultValue)
 	return err
+}
+
+// Validate checks a placement on a document of pageCount pages: its type, page and rectangle,
+// its validation pattern, and that any default value is one a signer could submit.
+func (p Placement) Validate(pageCount int) error {
+	if !fieldTypes[p.Type] || p.Page < 1 || p.Page > pageCount || !(p.X >= 0 && p.Y >= 0 && p.Width > 0 && p.Height > 0 && p.X+p.Width <= 1 && p.Y+p.Height <= 1) {
+		return ValidationError("invalid field type, page or rectangle")
+	}
+	if _, err := regexp.Compile(p.Pattern); err != nil {
+		return ValidationError("invalid field validation pattern")
+	}
+	if p.DefaultValue == "" {
+		return nil
+	}
+	if p.Type == "signature" || p.Type == "initials" {
+		return ValidationError("signature and initials fields cannot have a default value")
+	}
+	f := Field{Placement: p, Value: &p.DefaultValue}
+	f.Required = false
+	if err := validateValue(f); err != nil {
+		return ValidationError("invalid default value: " + err.Error())
+	}
+	return nil
 }
 func validEmail(s string) bool {
 	addr, err := mail.ParseAddress(s)
 	return err == nil && addr.Address == s && addr.Name == ""
 }
 
-func replaceSigners(ctx context.Context, tx *store.Tx, a actor.Actor, e envelope, inputs []signerInput, old []Signer) (map[string]string, error) {
+func replaceSigners(ctx context.Context, tx *store.Tx, a actor.Actor, e Envelope, inputs []SignerInput, old []Signer) (map[string]string, error) {
 	prior := map[string]Signer{}
 	for _, s := range old {
 		prior["sig_"+s.ID] = s
@@ -153,7 +186,7 @@ func replaceSigners(ctx context.Context, tx *store.Tx, a actor.Actor, e envelope
 	return ids, nil
 }
 
-func replaceFields(ctx context.Context, tx *store.Tx, e envelope, inputs []Placement, ids map[string]string, signed map[string]bool) error {
+func replaceFields(ctx context.Context, tx *store.Tx, e Envelope, inputs []Placement, ids map[string]string, signed map[string]bool) error {
 	locked := map[string]Placement{}
 	if len(signed) > 0 {
 		old, err := readFields(ctx, tx, e.ID, "")
@@ -171,11 +204,8 @@ func replaceFields(ctx context.Context, tx *store.Tx, e envelope, inputs []Place
 	}
 	seen := map[string]bool{}
 	for _, f := range inputs {
-		if !fieldTypes[f.Type] || f.Page < 1 || f.Page > e.PageCount || f.X < 0 || f.Y < 0 || f.Width <= 0 || f.Height <= 0 || f.X+f.Width > 1 || f.Y+f.Height > 1 {
-			return ValidationError("invalid field type, page or rectangle")
-		}
-		if _, err := regexp.Compile(f.Pattern); err != nil {
-			return ValidationError("invalid field validation pattern")
+		if err := f.Validate(e.PageCount); err != nil {
+			return err
 		}
 		if f.ID == "" {
 			f.ID = store.NewID()
@@ -211,7 +241,7 @@ func replaceFields(ctx context.Context, tx *store.Tx, e envelope, inputs []Place
 	return nil
 }
 
-func patch(ctx context.Context, tx *store.Tx, a actor.Actor, e envelope, p draftPatch) error {
+func patch(ctx context.Context, tx *store.Tx, a actor.Actor, e Envelope, p Patch) error {
 	if e.Status != "draft" {
 		return StateError("only a draft can be edited")
 	}
@@ -285,7 +315,7 @@ func patch(ctx context.Context, tx *store.Tx, a actor.Actor, e envelope, p draft
 
 func isCC(s Signer) bool { return strings.EqualFold(s.Role, "cc") }
 
-func ready(ctx context.Context, tx *store.Tx, e envelope) error {
+func ready(ctx context.Context, tx *store.Tx, e Envelope) error {
 	signers, err := readSigners(ctx, tx, e.ID)
 	if err != nil {
 		return err
@@ -337,13 +367,15 @@ func ready(ctx context.Context, tx *store.Tx, e envelope) error {
 	return nil
 }
 
-type sendRequest struct {
+// SendOptions configures sending a draft. A nil member keeps the draft's message, sets no
+// access code, and keeps the draft's expiry (14 days when it has none).
+type SendOptions struct {
 	Message     *string `json:"message"`
 	AccessCode  *string `json:"access_code"`
 	ExpiresDays *int    `json:"expires_in_days"`
 }
 
-func send(ctx context.Context, tx *store.Tx, a actor.Actor, e envelope, req sendRequest) error {
+func sendDraft(ctx context.Context, tx *store.Tx, a actor.Actor, e Envelope, req SendOptions) error {
 	if e.Status != "draft" {
 		return StateError("only a draft can be sent")
 	}
@@ -394,7 +426,7 @@ func enqueue(ctx context.Context, tx *store.Tx, id, kind string) error {
 	_, err := jobs.Enqueue(ctx, tx, kind, map[string]string{"envelope_id": id}, jobs.EnqueueOptions{})
 	return err
 }
-func voidEnvelope(ctx context.Context, tx *store.Tx, a actor.Actor, e envelope, reason string) error {
+func voidEnvelope(ctx context.Context, tx *store.Tx, a actor.Actor, e Envelope, reason string) error {
 	if e.Status != "sent" {
 		return StateError("only a sent envelope can be voided")
 	}

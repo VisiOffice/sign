@@ -48,7 +48,9 @@ type summary struct {
 	Signers     []Signer   `json:"signers"`
 }
 
-type envelope struct {
+// Envelope is an envelope as the API presents it: public "sr_" and "sig_" ids, signers, fields
+// and the audit trail.
+type Envelope struct {
 	summary
 	DocumentID       string      `json:"document_id"`
 	VersionID        string      `json:"document_version_id"`
@@ -95,6 +97,9 @@ type Placement struct {
 	Required bool    `json:"required"`
 	Label    string  `json:"label"`
 	Pattern  string  `json:"validation_pattern"`
+	// DefaultValue is pre-filled for the signer. It is never a signed value: only what the
+	// signer submits is stored and stamped.
+	DefaultValue string `json:"default_value"`
 }
 
 type Field struct {
@@ -122,7 +127,7 @@ const selectEnvelope = `SELECT e.id,e.document_id,e.document_version_id,e.title,
 	e.reminder_interval_days,e.reminder_max,e.created_at,e.updated_at,e.sent_at,e.completed_at,e.expires_at,e.voided_at,e.void_reason,
 	e.created_by,v.page_count,v.sha256,v.blob_key FROM envelopes e JOIN document_versions v ON v.id=e.document_version_id`
 
-func readEnvelope(ctx context.Context, q store.Querier, id, org string, lock bool) (envelope, error) {
+func readEnvelope(ctx context.Context, q store.Querier, id, org string, lock bool) (Envelope, error) {
 
 	query := selectEnvelope + " WHERE e.id=? AND e.deleted_at IS NULL"
 	args := []any{id}
@@ -136,8 +141,8 @@ func readEnvelope(ctx context.Context, q store.Querier, id, org string, lock boo
 	return scanEnvelope(q.QueryRowContext(ctx, query, args...))
 }
 
-func scanEnvelope(row interface{ Scan(...any) error }) (envelope, error) {
-	var e envelope
+func scanEnvelope(row interface{ Scan(...any) error }) (Envelope, error) {
+	var e Envelope
 	err := row.Scan(&e.ID, &e.DocumentID, &e.VersionID, &e.Title, &e.Message, &e.Status, &e.Order, &e.ReminderDays, &e.ReminderMax, &e.CreatedAt, &e.UpdatedAt, &e.SentAt, &e.CompletedAt, &e.ExpiresAt, &e.VoidedAt, &e.VoidReason, &e.creator, &e.PageCount, &e.SHA, &e.blobKey)
 	return e, err
 }
@@ -175,7 +180,7 @@ func signersByEnvelope(ctx context.Context, q store.Querier, ids []string) (map[
 }
 
 func readFields(ctx context.Context, q store.Querier, id, signer string) ([]Field, error) {
-	query := `SELECT id,coalesce(signer_id,''),role,type,page,x,y,width,height,required,label,validation_pattern,value,signature_data_url,filled_at FROM fields WHERE envelope_id=?`
+	query := `SELECT id,coalesce(signer_id,''),role,type,page,x,y,width,height,required,label,validation_pattern,default_value,value,signature_data_url,filled_at FROM fields WHERE envelope_id=?`
 	args := []any{id}
 	if signer != "" {
 		query += " AND signer_id=?"
@@ -189,7 +194,7 @@ func readFields(ctx context.Context, q store.Querier, id, signer string) ([]Fiel
 	out := []Field{}
 	for rows.Next() {
 		var f Field
-		if err := rows.Scan(&f.ID, &f.SignerID, &f.Role, &f.Type, &f.Page, &f.X, &f.Y, &f.Width, &f.Height, &f.Required, &f.Label, &f.Pattern, &f.Value, &f.SignatureDataURL, &f.FilledAt); err != nil {
+		if err := rows.Scan(&f.ID, &f.SignerID, &f.Role, &f.Type, &f.Page, &f.X, &f.Y, &f.Width, &f.Height, &f.Required, &f.Label, &f.Pattern, &f.DefaultValue, &f.Value, &f.SignatureDataURL, &f.FilledAt); err != nil {
 			return nil, err
 		}
 		out = append(out, f)
@@ -231,7 +236,7 @@ func record(ctx context.Context, tx *store.Tx, id string, action audit.Action, w
 	return err
 }
 
-func (e *envelope) present(a actor.Actor, signers []Signer) {
+func (e *Envelope) present(a actor.Actor, signers []Signer) {
 	for i := range signers {
 		s := &signers[i]
 		s.IsMe = a.UserID != "" && s.userID == a.UserID
@@ -248,7 +253,7 @@ func (e *envelope) present(a actor.Actor, signers []Signer) {
 	e.ID = "sr_" + e.ID
 }
 
-func (e *envelope) load(ctx context.Context, tx *store.Tx, a actor.Actor) error {
+func (e *Envelope) load(ctx context.Context, tx *store.Tx, a actor.Actor) error {
 	signers, err := readSigners(ctx, tx, e.ID)
 	if err != nil {
 		return err

@@ -84,8 +84,8 @@ func decode[T any](t *testing.T, data []byte) T {
 	}
 	return v
 }
-func envResponse(t *testing.T, data []byte) envelope {
-	return decode[struct{ Envelope envelope }](t, data).Envelope
+func envResponse(t *testing.T, data []byte) Envelope {
+	return decode[struct{ Envelope Envelope }](t, data).Envelope
 }
 func testPDF(t *testing.T, encrypt bool) []byte {
 	t.Helper()
@@ -119,7 +119,7 @@ func (f *fixture) uploadPDF(path string, data []byte, want int) []byte {
 	}
 	return f.request("POST", path, m.FormDataContentType(), b.Bytes(), want)
 }
-func (f *fixture) draft() envelope {
+func (f *fixture) draft() Envelope {
 	f.t.Helper()
 	b := f.uploadPDF("/api/envelopes", testPDF(f.t, false), 201)
 	return envResponse(f.t, b)
@@ -127,11 +127,11 @@ func (f *fixture) draft() envelope {
 func field(id, signer, kind string) Placement {
 	return Placement{ID: id, SignerID: signer, Type: kind, Page: 1, X: 0.1, Y: 0.2, Width: 0.3, Height: 0.1, Required: true}
 }
-func (f *fixture) prepared(order string) envelope {
+func (f *fixture) prepared(order string) Envelope {
 	f.t.Helper()
 	e := f.draft()
 	return envResponse(f.t, f.json("PATCH", "/api/envelopes/"+e.ID, map[string]any{
-		"signing_order": order, "signers": []signerInput{{ID: "a", Name: "Sender", Email: "me@example.test", Order: 1, IsMe: true}, {ID: "b", Name: "Buyer", Email: "buyer@example.test", Order: 2}, {ID: "c", Name: "Copy", Email: "cc@example.test", Role: "CC", Order: 3}},
+		"signing_order": order, "signers": []SignerInput{{ID: "a", Name: "Sender", Email: "me@example.test", Order: 1, IsMe: true}, {ID: "b", Name: "Buyer", Email: "buyer@example.test", Order: 2}, {ID: "c", Name: "Copy", Email: "cc@example.test", Role: "CC", Order: 3}},
 		"fields": []Placement{field("one", "a", "signature"), field("two", "b", "signature")},
 	}, 200))
 }
@@ -224,7 +224,7 @@ func TestIsolationListAndDelete(t *testing.T) {
 		}
 		f.json("POST", "/api/envelopes", map[string]string{"document_id": e.DocumentID}, 404)
 		type list struct {
-			Envelopes []envelope
+			Envelopes []Envelope
 			Counts    map[string]int
 			Next      string `json:"next_cursor"`
 		}
@@ -286,7 +286,7 @@ func TestSendValidation(t *testing.T) {
 		e := f.draft()
 		path := "/api/envelopes/" + e.ID
 		f.json("POST", path+"/send", map[string]string{}, 400)
-		signer := signerInput{ID: "temp", Name: "Buyer", Email: "person@example.test", Order: 1}
+		signer := SignerInput{ID: "temp", Name: "Buyer", Email: "person@example.test", Order: 1}
 		for _, tc := range []struct {
 			name   string
 			order  int
@@ -298,7 +298,7 @@ func TestSendValidation(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				signer.Order = tc.order
-				f.json("PATCH", path, map[string]any{"signing_order": "sequential", "signers": []signerInput{signer}, "fields": tc.fields}, 200)
+				f.json("PATCH", path, map[string]any{"signing_order": "sequential", "signers": []SignerInput{signer}, "fields": tc.fields}, 200)
 				f.json("POST", path+"/send", map[string]string{}, 400)
 			})
 		}
@@ -318,10 +318,10 @@ func TestDraftPatch(t *testing.T) {
 		e := f.draft()
 		path := "/api/envelopes/" + e.ID
 		expiry := store.Now().Add(48 * time.Hour)
-		input := signerInput{ID: "local-id", Name: "Recipient", Email: "recipient@example.test", Order: 1}
+		input := SignerInput{ID: "local-id", Name: "Recipient", Email: "recipient@example.test", Order: 1}
 		body := map[string]any{
 			"title": "Revised", "message": "Review", "reminder_interval_days": 2, "reminder_max": 4,
-			"expires_at": expiry, "signers": []signerInput{input}, "fields": []Placement{field("sig", input.ID, "signature")},
+			"expires_at": expiry, "signers": []SignerInput{input}, "fields": []Placement{field("sig", input.ID, "signature")},
 		}
 		e = envResponse(t, f.json("PATCH", path, body, 200))
 		if e.Title != "Revised" || e.Message != "Review" || e.ReminderDays != 2 || e.ReminderMax != 4 || !e.ExpiresAt.Equal(expiry) {
@@ -333,7 +333,7 @@ func TestDraftPatch(t *testing.T) {
 			t.Fatal("retry changed the identity of a recipient")
 		}
 		f.json("PATCH", path, map[string]any{"fields": []Placement{field("x", "sig_unknown", "date")}}, 404)
-		f.json("PATCH", path, map[string]any{"signers": []signerInput{{ID: "sig_unknown"}}}, 404)
+		f.json("PATCH", path, map[string]any{"signers": []SignerInput{{ID: "sig_unknown"}}}, 404)
 		wrongPage := field("x", id, "signature")
 		wrongPage.Page = 3
 		f.json("PATCH", path, map[string]any{"fields": []Placement{wrongPage}}, 400)
@@ -343,6 +343,12 @@ func TestDraftPatch(t *testing.T) {
 		wrongPattern := field("x", id, "signature")
 		wrongPattern.Pattern = "["
 		f.json("PATCH", path, map[string]any{"fields": []Placement{wrongPattern}}, 400)
+		signatureDefault := field("x", id, "signature")
+		signatureDefault.DefaultValue = "Recipient"
+		f.json("PATCH", path, map[string]any{"fields": []Placement{signatureDefault}}, 400)
+		badDefault := field("x", id, "date")
+		badDefault.DefaultValue = "tomorrow"
+		f.json("PATCH", path, map[string]any{"fields": []Placement{badDefault}}, 400)
 		e = envResponse(t, f.json("PATCH", path, map[string]any{"expires_at": store.Now().Add(-time.Hour)}, 200))
 		if len(e.Fields) != 1 || e.Fields[0].ID != "sig" {
 			t.Fatal("failed patch discarded fields")
@@ -355,6 +361,30 @@ func TestDraftPatch(t *testing.T) {
 		e = envResponse(t, f.json("POST", path+"/send", map[string]any{}, 200))
 		if e.ExpiresAt == nil || e.SentAt == nil || e.ExpiresAt.Sub(*e.SentAt) != 14*24*time.Hour {
 			t.Fatal("expected a 14-day expiry")
+		}
+	})
+}
+
+func TestCreateIsOneTransaction(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		f := setup(t, db)
+		doc := decode[struct{ Document struct{ ID string } }](t, f.uploadPDF("/api/documents", testPDF(t, false), 201)).Document
+		ctx := t.Context()
+		signers := []SignerInput{{ID: "a", Name: "Buyer", Email: "buyer@example.test", Order: 1}}
+		date := field("d", "a", "date")
+		date.Required, date.DefaultValue = false, "2026-01-02"
+		fields := []Placement{field("s", "a", "signature"), date}
+		p := Patch{Signers: &signers, Fields: &fields}
+		if _, err := f.s.Create(ctx, f.a, doc.ID, "", p, &SendOptions{ExpiresDays: new(int)}); err == nil {
+			t.Fatal("expected an invalid expiry to fail the send")
+		}
+		var n int
+		if err := db.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM envelopes)+(SELECT count(*) FROM audit_events)+(SELECT count(*) FROM signers)+(SELECT count(*) FROM fields)").Scan(&n); err != nil || n != 0 {
+			t.Fatalf("failed create left %d rows (%v)", n, err)
+		}
+		e, err := f.s.Create(ctx, f.a, doc.ID, "", p, &SendOptions{})
+		if err != nil || e.Status != "waiting" || len(e.Events) != 2 || len(e.Fields) != 2 || e.Fields[0].DefaultValue != "2026-01-02" || e.Fields[0].Value != nil {
+			t.Fatalf("create and send: %v %+v", err, e)
 		}
 	})
 }
