@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/VisiOffice/sign/internal/store"
 )
 
 func writeConfig(t *testing.T, dir, addr string) string {
@@ -57,8 +59,11 @@ func TestMigrate(t *testing.T) {
 	if err := run(context.Background(), []string{"migrate", "--config", cfg}, &out, &logs, nil); err != nil {
 		t.Fatalf("migrate: %v\n%s", err, logs.String())
 	}
-	// Applies every embedded migration on a fresh database, whatever the latest number is.
-	if !strings.Contains(out.String(), "schema version ") || strings.Contains(out.String(), "(0 applied)") {
+	all, err := store.Migrations(store.SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("schema version %d (%d applied)", len(all), len(all)); !strings.Contains(out.String(), want) {
 		t.Fatalf("output %q", out.String())
 	}
 	out.Reset()

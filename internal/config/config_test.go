@@ -31,7 +31,7 @@ func TestDefaultsValid(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("defaults invalid: %v", err)
 	}
-	if cfg.Storage.Backend != "disk" || cfg.Session.Idle != time.Hour {
+	if cfg.Storage.Backend != "disk" || cfg.Session.Idle != 7*24*time.Hour || cfg.Session.Absolute != 30*24*time.Hour || cfg.Auth.OIDC.NewUsers != "invite" {
 		t.Fatalf("unexpected defaults: %v", cfg)
 	}
 }
@@ -155,6 +155,9 @@ func TestValidate(t *testing.T) {
 		{"oidc http issuer", func(c *Config) {
 			c.Auth.OIDC = OIDC{Issuer: "http://id.example.com", ClientID: "x", ClientSecret: "y"}
 		}, "auth.oidc.issuer"},
+		{"oidc new_users", func(c *Config) {
+			c.Auth.OIDC = OIDC{Issuer: "https://id.example.com", ClientID: "x", ClientSecret: "y", NewUsers: "everyone"}
+		}, "auth.oidc.new_users"},
 		{"no sign-in", func(c *Config) { c.Auth.Builtin = false }, "no sign-in"},
 		{"absolute < idle", func(c *Config) { c.Session.Absolute = time.Minute }, "session.absolute"},
 		{"seal without key", func(c *Config) { c.Seal.Cert = "/c.pem" }, "seal.key"},

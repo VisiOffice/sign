@@ -2,6 +2,9 @@
 //
 //	visisign serve   [--config visisign.toml] [--addr :8080]
 //	visisign migrate [--config visisign.toml]
+//	visisign user create --email E --name N [--org O]
+//	visisign user reset --email E | --id ID
+//	visisign user list
 //	visisign version
 package main
 
@@ -31,9 +34,13 @@ const usage = `usage: visisign <command> [flags]
 commands:
   serve     run the server: migrate the database, start jobs, serve HTTP
   migrate   apply pending database migrations and exit
+  user      manage built-in accounts:
+              user create --email E --name N [--org O]   create a user, print a sign-in link
+              user reset --email E | --id ID             revoke sessions and passkeys, print a link
+              user list                                  list users
   version   print the version
 
-flags (serve, migrate):
+flags (serve, migrate, user):
   --config PATH   settings file (default $VISISIGN_CONFIG or ./visisign.toml; may be absent)
   --addr ADDR     listen address, overrides addr (serve only)
 `
@@ -64,6 +71,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, environ [
 		return serve(ctx, args[1:], stderr, environ)
 	case "migrate":
 		return migrate(ctx, args[1:], stdout, stderr, environ)
+	case "user":
+		return user(ctx, args[1:], stdout, stderr, environ)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return nil

@@ -101,6 +101,12 @@ type OIDC struct {
 	ClientID       string   `toml:"client_id"`
 	ClientSecret   Secret   `toml:"client_secret"`
 	AllowedDomains []string `toml:"allowed_domains"`
+	// NewUsers says who may sign in with an OIDC identity VisiSign has not seen before:
+	// "invite" (default) admits only someone with a pending invite to the same verified email;
+	// "open" admits anyone the provider (and AllowedDomains) accepts, in a new organisation.
+	NewUsers string `toml:"new_users"`
+	// Name is shown on the sign-in button; default is the issuer's host.
+	Name string `toml:"name"`
 }
 
 // Enabled reports whether an OIDC provider is configured.
@@ -149,9 +155,9 @@ func Default() Config {
 			LockMode:      "governance",
 			LockRetention: 10 * 365 * 24 * time.Hour,
 		},
-		Auth:    Auth{Builtin: true},
+		Auth:    Auth{Builtin: true, OIDC: OIDC{NewUsers: "invite"}},
 		Mail:    Mail{SMTPPort: 587},
-		Session: Session{Idle: time.Hour, Absolute: 24 * time.Hour},
+		Session: Session{Idle: 7 * 24 * time.Hour, Absolute: 30 * 24 * time.Hour},
 		Seal:    Seal{Level: "B-T"},
 		Jobs:    Jobs{Workers: 4},
 	}
@@ -357,6 +363,11 @@ func (c *Config) Validate() error {
 		}
 		if o.ClientSecret == "" {
 			bad("auth.oidc.client_secret must be set when auth.oidc.issuer is set")
+		}
+		switch o.NewUsers {
+		case "invite", "open":
+		default:
+			bad("auth.oidc.new_users must be invite or open")
 		}
 	} else if o.ClientID != "" || o.ClientSecret != "" || len(o.AllowedDomains) > 0 {
 		bad("auth.oidc.issuer must be set when other auth.oidc keys are set")
