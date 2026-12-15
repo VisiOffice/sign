@@ -84,4 +84,7 @@ jobs:
           # / is the embedded web app, not the "web app not built" placeholder.
           curl -fsS http://localhost:8080/ | grep -q '<script type="module"'
           curl -fsS http://localhost:8080/ | grep -q '<title>VisiSign</title>'
-          docker logs visisign 2>&1 | grep -q 'first-run setup:'
+          docker logs visisign 2>&1 | grep -q 'first-run setup pending'
+          # The setup token comes from setup-link, never from the log.
+          ! docker logs visisign 2>&1 | grep -q 'setup?token='
+          docker exec visisign /visisign setup-link | grep -q '/setup?token='
